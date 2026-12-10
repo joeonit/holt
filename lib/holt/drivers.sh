@@ -56,20 +56,42 @@ driver_final_text() {
   jq -Rrn '[inputs | fromjson?] as $e
     | ( [ $e[] | select(.type == "result" and (.result | type) == "string") | .result ]
       + [ $e[] | select(.type == "item.completed" and .item.type == "agent_message") | .item.text ]
+      + [ $e[] | select(.event == "result") | .result.response? | strings | select(test("\\S"))
+          # agy joins every message of the turn; the report is what follows the last "REPORT " line
+          | split("\nREPORT ") | if length > 1 then "REPORT " + .[-1] else .[0] end ]
       + [ $e[] | select(.type == "result" and (.text | type) == "string") | .text ]
       + [ $e[] | select((.type == "assistant" or .type == "message" or .type == "agent_message")
                         and (.text | type) == "string") | .text ] )
     | last // ""' 2>/dev/null
 }
 
-# A short cost line for this turn: Claude reports dollars, Codex tokens.
+# A short cost line for this turn: Claude reports dollars, Codex and agy tokens.
 driver_cost() {
   jq -Rrn '[inputs | fromjson?] as $e
     | ([ $e[] | select(.type == "result") | .total_cost_usd | numbers ] | add) as $usd
-    | ([ $e[] | select(.type == "turn.completed") | (.usage.input_tokens // 0) + (.usage.output_tokens // 0) ] | add) as $tok
+    | ([ $e[] | (select(.type == "turn.completed") | (.usage.input_tokens // 0) + (.usage.output_tokens // 0)),
+               (select(.event == "result") | .result.usage.total_tokens? | numbers) ] | add) as $tok
     | if $usd then "$" + (($usd * 100 | round) / 100 | tostring)
       elif $tok then ((($tok / 1000) | floor | tostring) + "k tok")
       else empty end' 2>/dev/null
+}
+
+# Claude Code's own /usage, run headless: no model call, no quota, and it saves the numbers in the
+# profile's .claude.json. Needed because sessions in the desktop app don't save them there.
+claude_usage_refresh() {
+  local pid v i=0
+  (
+    # Run as a plain claude, not as part of the Claude Code session holt may have been called from.
+    for v in $(compgen -e | grep '^CLAUDE'); do
+      case $v in CLAUDE_CONFIG_DIR | CLAUDE_CODE_OAUTH_TOKEN) ;; *) unset "$v" ;; esac
+    done
+    cd "$HOLT_STATE_DIR" 2>/dev/null || cd /
+    exec claude -p /usage --output-format json --no-session-persistence --safe-mode </dev/null >/dev/null 2>&1
+  ) &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 90 ]; do sleep 0.5; i=$((i + 1)); done
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  return 0
 }
 
 # One JSON line: {account, vendor, five_hour, seven_day, five_resets, seven_resets, age_s, source}.
@@ -80,13 +102,20 @@ driver_usage() {
   case $vendor in
     claude)
       if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then f="$CLAUDE_CONFIG_DIR/.claude.json"; else f="$HOME/.claude.json"; fi
-      if [ -r "$f" ] && jq -e '.cachedUsageUtilization.utilization' "$f" >/dev/null 2>&1; then
+      # Older than 5 minutes, missing, or left over from another login: ask Claude Code again.
+      if [ -r "$f" ] && command -v claude >/dev/null && jq -e --argjson now "$now" '.oauthAccount != null
+          and (.cachedUsageUtilization.accountUuid != .oauthAccount.accountUuid
+               or ($now - ((.cachedUsageUtilization.fetchedAtMs // 0) / 1000)) > 300)' "$f" >/dev/null 2>&1; then
+        claude_usage_refresh; now=$(holt_epoch)
+      fi
+      if [ -r "$f" ] && jq -e '.cachedUsageUtilization.utilization != null and (.cachedUsageUtilization.accountUuid == null
+          or .oauthAccount.accountUuid == null or .cachedUsageUtilization.accountUuid == .oauthAccount.accountUuid)' "$f" >/dev/null 2>&1; then
         jq -c --arg a "$acct" --argjson now "$now" '.cachedUsageUtilization as $c | $c.utilization as $u
           | {account:$a, vendor:"claude", five_hour:($u.five_hour.utilization // null), seven_day:($u.seven_day.utilization // null),
              five_resets:($u.five_hour.resets_at // null), seven_resets:($u.seven_day.resets_at // null),
              age_s:(if $c.fetchedAtMs then ($now - ($c.fetchedAtMs / 1000 | floor)) else null end), source:"claude cache"}' "$f"
       else
-        jq -cn --arg a "$acct" '{account:$a, vendor:"claude", five_hour:null, seven_day:null, source:"none yet (no session has run on this account)"}'
+        jq -cn --arg a "$acct" '{account:$a, vendor:"claude", five_hour:null, seven_day:null, source:"no usage yet (is this account signed in?)"}'
       fi
       ;;
     codex)
@@ -105,9 +134,17 @@ driver_usage() {
     agy)
       local raw
       if raw=$(agy usage --json 2>/dev/null) && [ -n "$raw" ]; then
+        # agy reports what is LEFT (remaining_fraction 0-1) per model group and window ("5h", "weekly").
+        # holt shows what is used; with several groups, the fullest one counts. Older shapes: used_percent.
         printf '%s' "$raw" | jq -c --arg a "$acct" '
-          [.. | objects | (.used_percent? // .usedPercent? // .percent_used? // .percentUsed? // empty) | numbers] as $p
-          | {account:$a, vendor:"agy", five_hour:($p | max // null), seven_day:null, age_s:0, source:"agy usage", raw:.}' 2>/dev/null ||
+          def fullest($w): [.. | objects | select(.window? == $w and (.remaining_fraction? | type) == "number")
+              | {used: ((1 - .remaining_fraction) * 1000 | round / 10), resets: (.reset_time // null)}]
+            | max_by([.used, .resets != null]);
+          fullest("5h") as $f | fullest("weekly") as $s
+          | [.. | objects | (.used_percent? // .usedPercent? // .percent_used? // .percentUsed? // empty) | numbers] as $p
+          | {account:$a, vendor:"agy", five_hour:(if $f then $f.used else ($p | max) end), seven_day:$s.used,
+             five_resets:$f.resets, seven_resets:$s.resets, age_s:0,
+             source:(if $f or $s or ($p | length) > 0 then "agy usage" else "agy usage (unparsed)" end), raw:.}' 2>/dev/null ||
           jq -cn --arg a "$acct" '{account:$a, vendor:"agy", five_hour:null, seven_day:null, source:"agy usage (unparsed)"}'
       else
         jq -cn --arg a "$acct" '{account:$a, vendor:"agy", five_hour:null, seven_day:null, source:"agy usage failed (signed in? on macOS over SSH it needs the GUI tmux)"}'
@@ -121,8 +158,9 @@ driver_usage() {
 driver_errors() {
   jq -Rr 'fromjson? // empty
     | select(.type == "error" or .type == "turn.failed" or (.type == "result" and .is_error == true)
-             or (.item?.type? == "error"))
-    | (.message // .error.message // .item.message // .result // empty) | tostring
+             or (.item?.type? == "error") or (.event == "result" and (.result.status? // "SUCCESS") != "SUCCESS"))
+    | (if .event == "result" then .result | (.error.message? // .error // .message // ("agy: " + .status)) else
+       .message // .error.message // .item.message // .result // empty end) | tostring
     | (fromjson? | .error.message // .message // tostring) // .' 2>/dev/null |
     awk 'NF && !seen[$0]++ { l[++n] = "ERROR: " $0 } END { for (i = n; i > 0 && i > n - 3; i--) print l[i] }'
 }

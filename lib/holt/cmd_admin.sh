@@ -89,23 +89,25 @@ $(agent_call "$m" accounts 2>/dev/null | jq -c --arg m "$m" '. + {machine:$m}')"
   if [ "$json" = 1 ]; then
     for a in $(holt_list_accounts); do
       m=$(holt_account_machine "$a"); u=$(usage_json "$a")
-      printf '%s\n' "$states" | jq -c --arg a "$a" --arg m "$m" --argjson u "$u" --arg role "$(holt_account_role "$a")" \
-        'select(.account == $a and .machine == $m) | . + {usage:$u, role:$role}' 2>/dev/null
+      local key=$a; [ "$(holt_vendor "$a")" = agy ] && key="agy:(this machine)"
+      printf '%s\n' "$states" | jq -c --arg a "$a" --arg k "$key" --arg m "$m" --argjson u "$u" --arg role "$(holt_account_role "$a")" \
+        'select(.account == $k and .machine == $m) | . + {account:$a, usage:$u, role:$role}' 2>/dev/null
     done
     return
   fi
-  printf '%s%-14s %-8s %-7s %-10s %-9s %-6s %-6s %s%s\n' "$C_DIM" ACCOUNT MACHINE ROLE SIGNED-IN PLAN 5H 7D "SIGN-IN ENDS" "$C_0"
+  printf '%s%-14s %-8s %-7s %-10s %-9s %-6s %-6s %-13s %s%s\n' "$C_DIM" ACCOUNT MACHINE ROLE SIGNED-IN PLAN 5H 7D "SIGN-IN ENDS" EMAIL "$C_0"
   for a in $(holt_list_accounts); do
     m=$(holt_account_machine "$a")
     local line acc_key=$a
     [ "$(holt_vendor "$a")" = agy ] && acc_key="agy:(this machine)"
     line=$(printf '%s\n' "$states" | jq -c --arg a "$acc_key" --arg m "$m" 'select(.account == $a and .machine == $m)' 2>/dev/null | head -1)
-    signed=$(printf '%s' "$line" | jq -r '.signed_in // empty' 2>/dev/null)
+    signed=$(printf '%s' "$line" | jq -r '.signed_in | values' 2>/dev/null)
     case $signed in true) signed="${C_GRN}yes${C_0}" ;; false) signed="${C_RED}no${C_0}" ;; *) signed="${C_DIM}?${C_0}" ;; esac
     u=$(usage_json "$a")
-    printf '%-14s %-8s %-7s %-19s %-9s %s  %s  %s\n' "$a" "$m" "$(holt_account_role "$a")" "$signed" "$(printf '%s' "$line" | jq -r '.plan // "-"' 2>/dev/null)" \
+    printf '%-14s %-8s %-7s %-19s %-9s %s  %s  %-13s %s\n' "$a" "$m" "$(holt_account_role "$a")" "$signed" "$(printf '%s' "$line" | jq -r '.plan // "-"' 2>/dev/null)" \
       "$(pct_color "$(printf '%s' "$u" | jq -r '.five_hour // empty')")" "$(pct_color "$(printf '%s' "$u" | jq -r '.seven_day // empty')")" \
-      "$(printf '%s' "$line" | jq -r '.ends // "-" | tostring | .[0:10]' 2>/dev/null)"
+      "$(printf '%s' "$line" | jq -r '.ends // "-" | tostring | .[0:10]' 2>/dev/null)" \
+      "$(printf '%s' "$line" | jq -r '.email // (if .last_email then "(was \(.last_email))" else "-" end)' 2>/dev/null)"
   done
 }
 
@@ -404,14 +406,14 @@ $(agent_call "$m" accounts 2>/dev/null | jq -c --arg m "$m" '. + {machine:$m}')"
     m=$(holt_account_machine "$a")
     local key=$a; [ "$(holt_vendor "$a")" = agy ] && key="agy:(this machine)"
     line=$(printf '%s\n' "$states" | jq -c --arg a "$key" --arg m "$m" 'select(.account == $a and .machine == $m)' 2>/dev/null | head -1)
-    case $(printf '%s' "$line" | jq -r '.signed_in // empty' 2>/dev/null) in
+    case $(printf '%s' "$line" | jq -r '.signed_in | values' 2>/dev/null) in
       true) ok "$a @ $m signed in$(printf '%s' "$line" | jq -r 'if .ends then ", ends " + (.ends | tostring | .[0:10]) else "" end')" ;;
       false) bad "$a @ $m not signed in (holt account login $a)" ;;
       *) wn "$a @ $m: no such profile on $m (holt account add $a --on $m)" ;;
     esac
   done
   if command -v jq >/dev/null; then
-    local dup; dup=$(printf '%s\n' "$states" | jq -r 'select(.email != null and .signed_in) | .email' 2>/dev/null | sort | uniq -d)
+    local dup; dup=$(printf '%s\n' "$states" | jq -r 'select(.email != null and .signed_in) | (.account | split(":")[0]) + " " + .email' 2>/dev/null | sort | uniq -d)
     [ -n "$dup" ] && wn "the same login in two profiles shares one quota: $dup"
   fi
 

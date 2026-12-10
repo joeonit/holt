@@ -1,7 +1,7 @@
 # holt dash: everything at a glance (accounts, usage, machines, running work, what needs you),
 # as text or as one JSON document for the menu-bar app (macos/HoltBar) and other front ends.
 
-# Repos the lead has spawned work from, so the dashboard can list their boards.
+# Repos the lead has planned or spawned work in, so the dashboard can list their boards.
 holt_repos_file() { printf '%s/repos' "$HOLT_STATE_DIR"; }
 holt_remember_repo() {
   local f; f=$(holt_repos_file); mkdir -p "$HOLT_STATE_DIR"; touch "$f"
@@ -80,7 +80,7 @@ dash_json() {
              (.account == $a.account or ($a.vendor == "agy" and (.account | startswith("agy:")))))) | .[0]) as $s
         | ($jobs | map(select(.account == $a.account and .state == "working")) | length) as $run
         | $a + {
-            signed_in: ($s.signed_in // null), email: ($s.email // null), plan: ($s.plan // null), ends: ($s.ends // null),
+            signed_in: $s.signed_in, email: ($s.email // null), last_email: ($s.last_email // null), plan: ($s.plan // null), ends: ($s.ends // null),
             five_hour: $u.five_hour, seven_day: $u.seven_day, five_resets: ($u.five_resets // null),
             seven_resets: ($u.seven_resets // null), usage_source: ($u.source // null), usage_age_s: ($u.age_s // null),
             running: $run,
@@ -94,6 +94,8 @@ dash_json() {
       jobs: [ $jobs[] | {machine, job, task, title, repo: .repo_name, state, account, vendor, model, effort,
               started, finished, last_event, idle_s: (if .last_event > 0 then $now - .last_event else null end),
               activity, ahead, dirty, cost, branch} ] | sort_by(if .state == "working" then 0 else 1 end),
+      sessions: ([ $machines[] | .name as $m | (.data.sessions // [])[] | . + {machine:$m} ]
+        | sort_by([(.status != "busy"), -(.since // 0)])),
       attention: [ $tasks[] | . as $t
         | (($jobs | map(select(.job == $t.job)) | .[0].state) // null) as $js
         | (if $t.status == "working" and $js != null and $js != "working"
@@ -111,6 +113,8 @@ dash_json() {
         reachable: ([.machines[] | select(.reachable)] | length),
         running: ([.jobs[] | select(.state == "working")] | length),
         attention: (.attention | length),
+        sessions_busy: ([.sessions[] | select(.status == "busy")] | length),
+        queued: ([.tasks[] | select(.status == "open")] | length),
         worst_5h: ([.accounts[] | select(.vendor == "claude") | .five_hour // empty] | max)
       }'
   rm -rf "$tmp"
@@ -123,7 +127,7 @@ cmd_dash() {
   local j; j=$(dash_json) || holt_die "dash failed"
   printf '%s' "$j" | jq -r --arg B "$C_B" --arg D "$C_DIM" --arg Z "$C_0" '
     def pct: if . == null then "  ?" else (. | floor | tostring | (" " * (3 - length)) + .) + "%" end;
-    "\($B)holt\($Z)  \(.summary.accounts) accounts · \(.summary.reachable)/\(.summary.machines) machines up · \(.summary.running) running · \(.summary.attention) need you",
+    "\($B)holt\($Z)  \(.summary.accounts) accounts · \(.summary.reachable)/\(.summary.machines) machines up · \(.summary.running) running · \(.summary.queued) queued · \(.summary.attention) need you",
     "",
     "\($B)Accounts\($Z)",
     (.accounts[] | "  \(.account | . + " " * (14 - length)) \(.machine | . + " " * (8 - length)) 5h \(.five_hour | pct)  7d \(.seven_day | pct)  \(if .signed_in == false then "NOT SIGNED IN" elif .level == "limit" then "AT LIMIT" else "" end)\(if .running > 0 then "  ▶ \(.running) running" else "" end)"),
@@ -135,6 +139,14 @@ cmd_dash() {
     (if ([.jobs[] | select(.state == "working")] | length) == 0 then "  \($D)nothing\($Z)" else
       (.jobs[] | select(.state == "working") | "  \(.task) \(.title // "")  \($D)\(.repo) · \(.account) @ \(.machine) · \(.model)\($Z)\n      \($D)\(if (.activity // "") == "" then "starting…" else .activity end)\($Z)") end),
     "",
+    (if .summary.sessions_busy == 0 then empty else
+      "\($B)Claude sessions\($Z)",
+      (.sessions[] | select(.status == "busy") | "  \(.name)  \($D)\(.dir) @ \(.machine)\($Z)"),
+      "" end),
+    (if .summary.queued == 0 then empty else
+      "\($B)Queued\($Z)",
+      (.tasks[] | select(.status == "open") | "  \(.id) \(.title)  \($D)\(.repo)\(if .account != "" then " · for " + .account else "" end)\($Z)"),
+      "" end),
     "\($B)Needs you\($Z)",
     (if (.attention | length) == 0 then "  \($D)nothing\($Z)" else
       (.attention[] | "  \(.id) \(.status | ascii_upcase)  \(.title)  \($D)\(.repo)\($Z)\(if .summary != "" then "\n      \($D)\(.summary)\($Z)" else "" end)") end)'

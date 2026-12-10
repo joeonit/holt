@@ -229,17 +229,23 @@ activity() {
         | if .type == "command_execution" then "shell: \(.command)"
           elif .type == "agent_message" then .text
           elif .type == "file_change" then "edit: \(.changes? // [] | map(.path) | join(", "))" else empty end ),
-      ( select(.type == "result") | "finished: " + ((.result // "") | tostring | split("\n")[0]) )' 2>/dev/null |
+      ( select(.type == "result") | "finished: " + ((.result // "") | tostring | split("\n")[0]) ),
+      ( .step_update? // empty | select(type == "object")   # agy
+        | if .step_type == "tool" then "\(.tool_name): \((.tool_info.parameters? // {}) | .CommandLine // .Path // ([.[]? | strings] | first) // "" | gsub("\n"; " "))"
+          elif .step_type == "agent_response" then (.text_delta // empty) else empty end ),
+      ( select(.event == "result") | "finished: " + ((.result.response? // .result.status? // "") | tostring | split("\nREPORT ")
+        | (if length > 1 then "REPORT " + .[-1] else .[0] end) | split("\n")[0]) )' 2>/dev/null |
     awk 'NF { l = $0 } END { gsub(/[\t\r]/, " ", l); print substr(l, 1, 140) }'
 }
 
 # Everything the dashboard needs from this machine, in one JSON object (one ssh round trip).
 cmd_dash() {
-  local jobs accts
+  local jobs accts sess
   jobs=$(for d in "$JOBS"/*/; do [ -d "$d" ] && status_json "$(basename "$d")"; done | jq -s -c '.')
   accts=$(cmd_accounts 2>/dev/null | jq -s -c '.' 2>/dev/null)
-  jq -cn --argjson probe "$(cmd_probe)" --argjson jobs "${jobs:-[]}" --argjson accounts "${accts:-[]}" \
-    '{probe:$probe, jobs:$jobs, accounts:$accounts}'
+  sess=$(claude_sessions | jq -s -c '.' 2>/dev/null)
+  jq -cn --argjson probe "$(cmd_probe)" --argjson jobs "${jobs:-[]}" --argjson accounts "${accts:-[]}" --argjson sessions "${sess:-[]}" \
+    '{probe:$probe, jobs:$jobs, accounts:$accounts, sessions:$sessions}'
 }
 
 status_json() {
@@ -354,15 +360,34 @@ cmd_usage() {
 }
 
 # ---------- accounts on this machine ----------
+# The email of a Codex sign-in, from its own auth.json (only the id token's public claims are read).
+codex_email() { # codex home -> email
+  jq -r '.tokens.id_token // empty | split(".")[1] | gsub("-"; "+") | gsub("_"; "/")
+    | . + ("=" * ((4 - length % 4) % 4)) | @base64d | fromjson | .email // empty' "$1/auth.json" 2>/dev/null
+}
+
+# Antigravity has no "who am I" command, but its CLI logs the email each time it signs in.
+agy_email() {
+  local d="$HOME/.gemini/antigravity-cli/log" f e
+  for f in $(ls -t "$d" 2>/dev/null | grep '^cli-.*\.log$' | head -20); do
+    e=$(sed -nE 's/.*applyAuthResult: email=([^, ]+@[^, ]+).*/\1/p' "$d/$f" 2>/dev/null | tail -1)
+    if [ -n "$e" ]; then printf '%s' "$e"; return; fi
+  done
+}
+
+# last_email is who a signed-out account last belonged to, when the CLI still knows.
 cmd_accounts() {
-  local d p st
+  local d p st f e
   if command -v claude >/dev/null; then
     for d in "$HOME/.claude" "$HOME"/.claude-*; do
       [ -d "$d" ] || continue
       case $d in "$HOME/.claude") p=main; st=$(env -u CLAUDE_CONFIG_DIR claude auth status --json 2>/dev/null) ;;
         *) p=${d##*/.claude-}; st=$(CLAUDE_CONFIG_DIR=$d claude auth status --json 2>/dev/null) ;; esac
-      jq -cn --arg a "claude:$p" --argjson s "${st:-null}" \
-        '{account:$a, signed_in:($s.loggedIn // false), plan:($s.subscriptionType // $s.authMethod // null), email:($s.email // null), ends:($s.loginExpiresAt // null)}' 2>/dev/null ||
+      if [ "$p" = main ]; then f="$HOME/.claude.json"; else f="$d/.claude.json"; fi
+      e=$(jq -r '.oauthAccount.emailAddress // empty' "$f" 2>/dev/null)
+      jq -cn --arg a "claude:$p" --arg last "$e" --argjson s "${st:-null}" \
+        '{account:$a, signed_in:($s.loggedIn // false), plan:(if $s.loggedIn then $s.subscriptionType // $s.authMethod // null else null end),
+          email:($s.email // null), last_email:($s.email // (if $last == "" then null else $last end)), ends:($s.loginExpiresAt // null)}' 2>/dev/null ||
         jq -cn --arg a "claude:$p" '{account:$a, signed_in:false}'
     done
   fi
@@ -371,13 +396,31 @@ cmd_accounts() {
       [ -d "$d" ] || continue
       case $d in "$HOME/.codex") p=main ;; *) p=${d##*/.codex-} ;; esac
       if CODEX_HOME=$d codex login status >/dev/null 2>&1; then st=true; else st=false; fi
-      jq -cn --arg a "codex:$p" --argjson s "$st" '{account:$a, signed_in:$s}'
+      jq -cn --arg a "codex:$p" --argjson s "$st" --arg e "$(codex_email "$d")" \
+        '(if $e == "" then null else $e end) as $e | {account:$a, signed_in:$s, email:(if $s then $e else null end), last_email:$e}'
     done
   fi
   if command -v agy >/dev/null; then
     if agy usage --json >/dev/null 2>&1; then st=true; else st=false; fi
-    jq -cn --argjson s "$st" '{account:"agy:(this machine)", signed_in:$s}'
+    jq -cn --argjson s "$st" --arg e "$(agy_email)" \
+      '(if $e == "" then null else $e end) as $e | {account:"agy:(this machine)", signed_in:$s, email:(if $s then $e else null end), last_email:$e}'
   fi
+}
+
+# ---------- Claude sessions ----------
+# The Claude Code sessions open on this machine (terminal or desktop app), from the registry Claude
+# Code keeps in ~/.claude/sessions. holt's own workers are jobs, so they are left out.
+claude_sessions() {
+  local f pid
+  for f in "$HOME"/.claude/sessions/*.json; do
+    [ -r "$f" ] || continue
+    pid=$(basename "$f" .json)
+    case $pid in *[!0-9]*) continue ;; esac
+    kill -0 "$pid" 2>/dev/null || continue
+    jq -c 'select(.kind == "interactive" and ((.name // "") | startswith("holt-") | not))
+      | {pid, name:(.name // ""), dir:((.cwd // "") | split("/") | last // ""), status:(.status // "idle"),
+         since:(.statusUpdatedAt // .startedAt // null)}' "$f" 2>/dev/null
+  done
 }
 
 # ---------- probe ----------

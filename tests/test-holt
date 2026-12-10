@@ -114,7 +114,22 @@ holt account add agy:main --on air --no-login >/dev/null 2>&1
 printf 'agy work\n' | holt task new "Agy task" --brief-file - --kind bulk >/dev/null
 out=$(holt spawn t07 --as agy:main 2>&1); has "$out" "t07 working" && ok "spawn on agy" || no "spawn agy: $out"
 out=$(holt wait t07 --timeout 60 2>&1); has "$out" review && ok "agy worker reaches review" || no "wait t07: $out"
+out=$(holt result t07 2>&1); has "$out" "REPORT t07: DONE" && ok "agy's report is its final message" || no "agy report: $out"
+[ "$(field "$board/t07.md" cost)" = "15k tok" ] && ok "agy token count recorded" || no "agy cost: $(field "$board/t07.md" cost)"
+out=$(holt logs t07 2>&1); has "$out" "→ run_command npm test" && ok "logs reads agy's events" || no "agy logs: $out"
+holt dash --json | jq -e '.jobs[] | select(.task == "t07") | .activity == "finished: REPORT t07: DONE"' >/dev/null && ok "dash shows what an agy worker did last" || no "agy activity: $(holt dash --json | jq -c .jobs)"
 holt merge t07 --clean >/dev/null 2>&1
+printf 'STUB:blocked\n' | holt task new "Agy asks" --brief-file - --kind bulk --id t91 >/dev/null
+holt spawn t91 --as agy:main >/dev/null 2>&1
+out=$(holt wait t91 --timeout 60 2>&1); has "$out" "input-required" && ok "an agy worker's question reaches the lead" || no "agy question: $out"
+holt clean t91 --discard --yes >/dev/null 2>&1; rm -f "$board/t91.md"
+out=$(holt usage agy:main --refresh --json 2>&1)
+printf '%s' "$out" | jq -e '.five_hour == 42 and .seven_day == 13.2 and .five_resets_epoch != null and .seven_resets_epoch != null' >/dev/null &&
+  ok "agy usage: what's left becomes what's used, per window" || no "agy usage: $out"
+holt account set agy:main pause_5h 40 >/dev/null
+printf 'agy over\n' | holt task new "Agy over its limit" --brief-file - --kind bulk --id t90 >/dev/null
+out=$(holt spawn t90 --as agy:main 2>&1); has "$out" "at its limit" && ok "spawn refuses an agy account at its limit" || no "agy limit: $out"
+holt account unset agy:main pause_5h >/dev/null; rm -f "$board/t90.md"
 printf 'STUB:slow\n' | holt task new "Slow" --brief-file - >/dev/null
 STUB_SLEEP=30 holt spawn t08 --as b >/dev/null 2>&1
 sleep 1; out=$(holt cancel t08 2>&1); [ "$(field "$board/t08.md" status)" = canceled ] && ok "cancel" || no "cancel: $out"
@@ -122,7 +137,12 @@ sleep 1; pgrep -f "sleep 30$" >/dev/null && no "cancel left the worker's child p
 out=$(holt clean t08 --discard --yes 2>&1)
 
 echo "== dashboard"
+rm -f "$HOME/.local/state/holt/repos"
 printf 'STUB:slow\n' | holt task new "Dash slow" --brief-file - >/dev/null
+dj=$(cd / && holt dash --json 2>&1)
+printf '%s' "$dj" | jq -e '.summary.queued == 1 and ([.tasks[] | select(.status == "open" and .id == "t09")] | length == 1)' >/dev/null &&
+  ok "dash shows a queued task, from outside its repo" || no "dash queued: $(printf '%s' "$dj" | jq -c '[.summary, .tasks]')"
+out=$(holt dash 2>&1); has "$out" "Queued" && ok "dash text lists queued tasks" || no "dash text queued: $out"
 holt spawn t09 --as b >/dev/null 2>&1; sleep 1
 dj=$(holt dash --json 2>&1)
 printf '%s' "$dj" | jq -e '.summary.accounts >= 4' >/dev/null && ok "dash counts accounts" || no "dash accounts: $dj"
@@ -147,6 +167,31 @@ out=$(holt status --json 2>&1); printf '%s' "$out" | jq -e 'length >= 9' >/dev/n
 out=$(holt hook session-start 2>&1); has "$out" "t10" && ok "SessionStart hook lists open tasks" || no "hook: $out"
 out=$(HOLT_ROLE=worker holt hook session-start 2>&1); [ -z "$out" ] && ok "hook is silent in workers" || no "hook in worker: $out"
 out=$(holt doctor 2>&1); has "$out" "Machines" && ok "doctor runs" || no "doctor: $out"
+
+echo "== signed out, and whose account it is"
+row() { printf '%s\n' "$out" | awk -v a="$1" '$1 == a'; }
+out=$(holt accounts 2>&1); has "$(row claude:b)" "stub-.claude-b@example.com" && ok "accounts shows the email" || no "email: $out"
+touch "$HOME/.claude-b/stub-signed-out"; echo '{"oauthAccount":{"emailAddress":"old@example.com"}}' >"$HOME/.claude-b/.claude.json"
+out=$(holt accounts 2>&1); has "$(row claude:b)" "no " && has "$(row claude:b)" "(was old@example.com)" && ok "accounts shows a signed-out account and its last email" || no "signed out: $out"
+holt dash --json | jq -e '.accounts[] | select(.account == "claude:b") | .signed_in == false and .level == "signed_out" and .email == null and .last_email == "old@example.com" and .plan == null' >/dev/null &&
+  ok "dash says signed out" || no "dash signed out: $(holt dash --json | jq -c '.accounts[] | select(.account == "claude:b")')"
+out=$(holt doctor 2>&1); has "$out" "claude:b @ local not signed in" && ok "doctor says signed out" || no "doctor signed out: $out"
+rm -f "$HOME/.claude-b/stub-signed-out" "$HOME/.claude-b/.claude.json"
+echo '{"oauthAccount":{"accountUuid":"new"},"cachedUsageUtilization":{"fetchedAtMs":1,"accountUuid":"old","utilization":{"five_hour":{"utilization":86}}}}' >"$HOME/.claude-b/.claude.json"
+CLAUDE_CODE_SESSION_ID=x holt usage b --refresh --json | jq -e '.five_hour == 70 and .seven_day == 10 and .five_resets_epoch != null' >/dev/null && ok "claude usage: asks Claude Code when the saved numbers are old or another login's" || no "claude usage: $(holt usage b --refresh --json)"
+n=$(grep -c '^claude -p /usage' "$STUB_LOG"); holt usage b --refresh >/dev/null; [ "$(grep -c '^claude -p /usage' "$STUB_LOG")" = "$n" ] && ok "claude usage: fresh numbers aren't asked for again" || no "claude usage asked twice"
+rm -f "$HOME/.claude-b/.claude.json" "$HOME/.local/state/holt/usage/claude_b.json"
+mkdir -p "$HOME/.claude/sessions"
+echo '{"pid":'$$',"kind":"interactive","name":"Lead at work","cwd":"/x/shop","status":"busy","statusUpdatedAt":1796914576232}' >"$HOME/.claude/sessions/$$.json"
+echo '{"pid":999999,"kind":"interactive","name":"Gone","cwd":"/x/shop","status":"busy"}' >"$HOME/.claude/sessions/999999.json"
+holt dash --json | jq -e '[.sessions[] | .name] == ["Lead at work"] and .sessions[0].dir == "shop" and .sessions[0].machine == "local" and .summary.sessions_busy == 1' >/dev/null && ok "dash lists open Claude sessions" || no "dash sessions: $(holt dash --json | jq -c .sessions)"
+rm -f "$HOME/.claude/sessions/"*.json
+mkdir -p "$FAKE_REMOTES/air/.gemini/antigravity-cli/log" "$HOME/.codex"
+echo 'I1210 1 server_oauth.go:303] applyAuthResult: email=agy@example.com, authMethod=consumer, quotaProject=' >"$FAKE_REMOTES/air/.gemini/antigravity-cli/log/cli-20991210_000000.log"
+[ -e "$HOME/.codex/auth.json" ] || printf '{"tokens":{"id_token":"x.%s.y"}}' "$(printf '{"email":"codex@example.com"}' | base64 | tr -d '\n=' | tr '+/' '-_')" >"$HOME/.codex/auth.json"
+out=$(holt accounts 2>&1); has "$(row agy:main)" "agy@example.com" && ok "agy email, from its sign-in log" || no "agy email: $out"
+has "$(row codex:main)" "codex@example.com" && ok "codex email, from its sign-in" || no "codex email: $out"
+holt dash --json | jq -e '.accounts[] | select(.account == "agy:main") | .email == "agy@example.com"' >/dev/null && ok "dash has the email" || no "dash email"
 
 echo "== roles, per-account limits, config (what HoltBar edits)"
 cfg="$HOME/.config/holt/config"

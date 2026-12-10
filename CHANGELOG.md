@@ -16,6 +16,16 @@
   roles, tmux session or host.
 - `holt dash --json` adds `config`, every task (for stats), account roles and limits, and each
   machine's free disk space.
+- HoltBar's Now tab and `holt dash` list **queued** tasks: on a board, not started yet.
+- HoltBar's Now tab and `holt dash` list the Claude Code sessions you have open that are working.
+- Claude usage is read even when every session runs in the desktop app, and numbers left over from
+  another login are ignored.
+- Each account's email: click the person icon in HoltBar, or see the new column in `holt accounts`.
+- Fix: a signed-out account showed as `?` or "no session has run" instead of signed out.
+- Fix: holt couldn't read Antigravity's event stream: a running worker showed "starting…", and its
+  report, questions and token count were lost.
+- Fix: Antigravity usage was always blank, so its accounts never paused at their limit. holt now
+  reads the 5-hour and weekly windows `agy usage --json` reports.
 - Fix: a worker's status check could take git's index lock while holt was committing a Codex
   worker's turn, which left the work uncommitted (`--no-optional-locks`).
 - The README now says the lead can be any agent (Claude Code, Codex, T3 Code, ...). A Linux tray

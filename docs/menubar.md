@@ -47,7 +47,14 @@ has run, commits and spend so far, and its **latest action** (for example
 `Bash: npm test -- checkout`). "quiet 5m" in orange means it hasn't done anything for a while.
 **Stop** (asks first) cancels it; its work so far stays on its branch.
 
-**Accounts** and **Machines**: the at-a-glance bars. Right-click an account or machine →
+**Queued**: tasks the lead has put on a board that no worker has started yet. The lead's own work
+(anything it does itself instead of handing to a worker) isn't a holt job, so it isn't listed here.
+
+**Claude sessions**: the Claude Code sessions you have open (terminal or desktop app) that are
+working right now, such as your lead.
+
+**Accounts** and **Machines**: the at-a-glance bars. The person icon next to an account shows the
+email it's signed in with, and **Change…** signs it in with another one. Right-click an account or machine →
 **Manage…** opens it in its own tab.
 
 **Finished, not cleaned**: ended jobs that still have a worktree. **Clean** removes it, unless it

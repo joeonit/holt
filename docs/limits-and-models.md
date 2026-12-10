@@ -41,9 +41,9 @@ limit). Codex has similar primary and secondary windows. holt reads them from fi
 
 | Vendor | Source |
 |---|---|
-| Claude | `cachedUsageUtilization` in the profile's `.claude.json`, written by Claude Code as it runs |
+| Claude | `cachedUsageUtilization` in the profile's `.claude.json`. When it's over 5 minutes old, holt runs Claude Code's own `/usage` (`claude -p /usage`: no model call, no quota), which saves new numbers there |
 | Codex | `rate_limits` in the newest session log under `$CODEX_HOME/sessions` |
-| Antigravity | `agy usage --json` |
+| Antigravity | `agy usage --json` (it reports what is left; with several model groups, holt uses the fullest) |
 
 These numbers are as fresh as the account's last session. An account idle since this morning shows
 this morning's numbers, and HoltBar shows how old they are. A window whose reset time has passed

@@ -88,6 +88,7 @@ ${brief:-(no brief yet: holt task brief $id --file FILE)}
 
 EOF
   fm_log "$tf" lead "created"
+  holt_remember_repo "$ROOT"
   echo "$id"
 }
 
@@ -375,6 +376,9 @@ cmd_logs() {
     if .type == "assistant" then (.message.content[]? | if .type == "text" then "· " + .text elif .type == "tool_use" then "→ " + .name + " " + ((.input.command // .input.file_path // .input.pattern // .input.description // "") | tostring | .[0:120]) else empty end)
     elif .type == "result" then "■ " + (.subtype // "result") + " " + ((.total_cost_usd // "") | tostring)
     elif .type == "item.completed" then (.item | if .type == "agent_message" then "· " + .text elif .type == "command_execution" then "→ $ " + (.command | tostring | .[0:120]) elif .type == "file_change" then "→ edit " + ([.changes[]?.path] | join(", ")) else "· " + .type end)
+    elif .event == "step_update" then (.step_update | if .step_type == "tool" and .state != "DONE" then (if .state == "ERROR" then "✗ " else "→ " end) + .tool_name + " " + (((.tool_info.parameters? // {}) | .CommandLine // .Path // ([.[]? | strings] | first) // "") | gsub("\n"; " ") | .[0:120]) elif ((.text_delta // "") | test("\\S")) then "· " + .text_delta else empty end)
+    elif .event == "result" then "■ " + ((.result.status? // "result") | ascii_downcase)
+    elif .event == "init" then "○ init " + (.init.model? // "")
     elif .type == "system" then "○ " + (.subtype // "system") + " " + (.model // "")
     else ("· " + (.type // "event") + " " + ((.text // .message // "") | tostring | .[0:160])) end'
   if [ "$raw" = 1 ]; then agent_call "$m" events "$job" -n "$n"; return; fi

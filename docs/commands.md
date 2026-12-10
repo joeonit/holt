@@ -216,7 +216,7 @@ Details: [accounts.md](accounts.md).
 
 ### `holt accounts [--json]`
 
-Every account: machine, signed in or not, plan, 5h and 7d usage, when its sign-in ends. It asks each
+Every account: machine, signed in or not, plan, 5h and 7d usage, when its sign-in ends, and its email. It asks each
 machine (one SSH call per machine).
 
 ### `holt account add ACCOUNT [--on MACHINE] [--env K=V] [--no-login]`

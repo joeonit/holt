@@ -4,8 +4,16 @@
 [ -n "${STUB_LOG:-}" ] && printf 'claude %s\n' "$*" >>"$STUB_LOG"
 case "$1" in
   --version) echo "9.9.9 (Claude Code)"; exit 0 ;;
-  auth) echo '{"loggedIn":true,"email":"stub-'"${CLAUDE_CONFIG_DIR##*/}"'@example.com","subscriptionType":"max","loginExpiresAt":"2027-01-01T00:00:00Z"}'; exit 0 ;;
+  auth) # a file named stub-signed-out in the profile makes it signed out
+    if [ -e "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/stub-signed-out" ]; then echo '{"loggedIn":false,"authMethod":"none"}'; exit 1; fi
+    echo '{"loggedIn":true,"email":"stub-'"${CLAUDE_CONFIG_DIR##*/}"'@example.com","subscriptionType":"max","loginExpiresAt":"2027-01-01T00:00:00Z"}'; exit 0 ;;
   plugin) exit 0 ;;
+  -p) if [ "${2:-}" = /usage ]; then # like the real one: saves the numbers in the profile's .claude.json
+      f="${CLAUDE_CONFIG_DIR:-$HOME}/.claude.json"
+      jq --argjson t "$(date +%s)" '.cachedUsageUtilization = {fetchedAtMs:($t * 1000), accountUuid:.oauthAccount.accountUuid,
+        utilization:{five_hour:{utilization:70, resets_at:"2099-12-10T15:59:59.8+00:00"}, seven_day:{utilization:10, resets_at:"2099-12-16T20:59:59.8+00:00"}}}' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+      exit 0
+    fi ;;
 esac
 resume=""; prev=""
 for a in "$@"; do [ "$prev" = --resume ] && resume=$a; prev=$a; done

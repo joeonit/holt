@@ -39,6 +39,7 @@ struct Account: Identifiable {
   var level: String { raw.s("level") ?? "unknown" }
   var running: Int { raw.i("running") ?? 0 }
   var email: String? { raw.s("email") }
+  var lastEmail: String? { raw.s("last_email") }
   var plan: String? { raw.s("plan") }
   var fiveReset: Date? { Fmt.date(raw["five_resets_epoch"] ?? raw["five_resets"]) }
   var sevenReset: Date? { Fmt.date(raw["seven_resets_epoch"] ?? raw["seven_resets"]) }
@@ -109,6 +110,8 @@ struct TaskInfo: Identifiable {
   let raw: JSON
   var id: String { root + "#" + task }
   var task: String { raw.s("id") ?? "?" }
+  var title: String { raw.s("title") ?? "" }
+  var kind: String { raw.s("kind") ?? "" }
   var repo: String { raw.s("repo") ?? "" }
   var root: String { raw.s("root") ?? "" }
   var status: String { raw.s("status") ?? "" }
@@ -120,6 +123,17 @@ struct TaskInfo: Identifiable {
   var dollars: Double { cost.hasPrefix("$") ? Double(cost.dropFirst()) ?? 0 : 0 }
   /// "12k tok" -> 12000
   var tokens: Double { cost.hasSuffix("k tok") ? (Double(cost.dropLast(5)) ?? 0) * 1000 : 0 }
+}
+
+/// A Claude Code session someone has open (the lead, usually); not a holt worker.
+struct ClaudeSession: Identifiable {
+  let raw: JSON
+  var id: String { machine + "/\(raw.i("pid") ?? 0)" }
+  var name: String { raw.s("name") ?? "" }
+  var dir: String { raw.s("dir") ?? "" }
+  var machine: String { raw.s("machine") ?? "" }
+  var busy: Bool { raw.s("status") == "busy" }
+  var since: Date? { Fmt.date(raw["since"]) }
 }
 
 struct Sample: Codable { let t: Double; let f: Double?; let s: Double? }
@@ -182,6 +196,7 @@ final class Store: ObservableObject {
   @Published var jobs: [Job] = []
   @Published var attention: [Attention] = []
   @Published var tasks: [TaskInfo] = []
+  @Published var sessions: [ClaudeSession] = []
   @Published var config: JSON = [:]
   @Published var summary: JSON = [:]
   @Published var updated: Date?
@@ -294,6 +309,7 @@ final class Store: ObservableObject {
     jobs = (obj["jobs"] as? [JSON] ?? []).map(Job.init)
     attention = (obj["attention"] as? [JSON] ?? []).map(Attention.init)
     tasks = (obj["tasks"] as? [JSON] ?? []).map(TaskInfo.init)
+    sessions = (obj["sessions"] as? [JSON] ?? []).map(ClaudeSession.init)
     config = obj["config"] as? JSON ?? [:]
     summary = obj["summary"] as? JSON ?? [:]
     updated = Date()
@@ -364,6 +380,8 @@ final class Store: ObservableObject {
 
   var running: Int { summary.i("running") ?? jobs.filter { $0.state == "working" }.count }
   var needsYou: Int { summary.i("attention") ?? attention.count }
+  /// Tasks on a board that no worker has started yet.
+  var queued: [TaskInfo] { tasks.filter { $0.status == "open" } }
   var worstClaude: Double? {
     accounts.filter { $0.vendor == "claude" }.compactMap { $0.fiveHour }.max()
   }
@@ -727,16 +745,65 @@ struct JobRow: View {
   }
 }
 
+struct SessionRow: View {
+  let s: ClaudeSession
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 6) {
+        Circle().fill(Color.indigo).frame(width: 7, height: 7)
+        Text(s.name.isEmpty ? s.dir : s.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
+        Spacer()
+        if let d = s.since { Text(Fmt.dur(max(0, Int(-d.timeIntervalSinceNow)))).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary) }
+      }
+      Text("\(s.dir) · Claude @ \(s.machine) · working").font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+    }
+    .padding(.vertical, 3)
+    .help("A Claude Code session you have open, not a holt worker")
+  }
+}
+
+/// A task on a board that no worker has started yet. The lead starts it, so there is nothing to press.
+struct QueuedRow: View {
+  @EnvironmentObject var store: Store
+  let t: TaskInfo
+  var body: some View {
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 6) {
+        Circle().strokeBorder(Color.secondary, lineWidth: 1.5).frame(width: 7, height: 7)
+        Text("\(t.task)  \(t.title)").font(.system(size: 12, weight: .medium)).lineLimit(1)
+        Spacer()
+        if let c = t.created { Text(Fmt.dur(max(0, Int(-c.timeIntervalSinceNow)))).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary) }
+      }
+      Text([t.repo, t.account.isEmpty ? "" : "for \(t.account)", "not started"].filter { !$0.isEmpty }.joined(separator: " · "))
+        .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+    }
+    .padding(.vertical, 3)
+    .help("On the board, but no worker has started it yet")
+    .contextMenu {
+      Button("Show the task in Terminal") { store.openTerminal("holt task show \(t.task)", in: t.root) }
+      Button("Copy: holt spawn \(t.task)") { store.copy("holt spawn \(t.task)") }
+    }
+  }
+}
+
 struct AccountRow: View {
   @EnvironmentObject var store: Store
   let a: Account
   var showRole = true
+  /// Show the email without a click (the account's editor is open).
+  var alwaysEmail = false
+  @State private var emailOpen = false
+  var showEmail: Bool { emailOpen || alwaysEmail || store.expandAll }
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(spacing: 6) {
         Circle().fill(dot).frame(width: 7, height: 7).help(dotHelp)
         Text(a.id).font(.system(size: 12, weight: .medium))
         Text("@ \(a.machine)").font(.system(size: 10)).foregroundStyle(.secondary)
+        Button { emailOpen.toggle() } label: {
+          Image(systemName: showEmail ? "person.crop.circle.fill" : "person.crop.circle").font(.system(size: 11))
+        }
+        .buttonStyle(.borderless).disabled(alwaysEmail).help("Which email this account is signed in with")
         if showRole && a.role != "both" { Badge(text: roleLabel(a.role).uppercased(), color: a.role == "off" ? .gray : a.role == "lead" ? .indigo : .teal) }
         if a.isDefault { Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(.yellow).help("Default worker") }
         if a.running > 0 { Badge(text: "▶ \(a.running)", color: .blue) }
@@ -745,7 +812,10 @@ struct AccountRow: View {
         Spacer()
         if let plan = a.plan { Text(plan).font(.system(size: 10)).foregroundStyle(.secondary) }
       }
-      if a.fiveHour != nil || a.sevenDay != nil {
+      if showEmail { emailLine }
+      if a.signedIn == false {
+        Text("Sign in to see its usage").font(.system(size: 10)).foregroundStyle(.secondary)
+      } else if a.fiveHour != nil || a.sevenDay != nil {
         HStack(spacing: 8) {
           meter("5h", a.fiveHour, a.fiveReset)
           meter("7d", a.sevenDay, a.sevenReset)
@@ -760,6 +830,26 @@ struct AccountRow: View {
       Button("Manage \(a.id)…") { store.focus = a.id; store.tab = .accounts }
       Button("Refresh usage") { store.act("acct:" + a.id + ":usage", [["usage", a.id, "--refresh"]], success: "Usage of \(a.id) refreshed") }
       Button("Sign in again (Terminal)") { store.openTerminal("holt account login \(a.id)") }
+    }
+  }
+
+  var emailLine: some View {
+    HStack(spacing: 5) {
+      if let e = a.email {
+        Text(e).font(.system(size: 11)).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+      } else if let e = a.lastEmail {
+        Text("last signed in as \(e)").font(.system(size: 11)).foregroundStyle(.secondary).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+      } else {
+        Text(a.signedIn == false ? "signed out" : "email not known").font(.system(size: 11)).foregroundStyle(.secondary)
+      }
+      if let e = a.email ?? a.lastEmail {
+        Button { store.copy(e) } label: { Image(systemName: "doc.on.doc").font(.system(size: 9)) }
+          .buttonStyle(.borderless).help("Copy the email")
+      }
+      Spacer()
+      Button(a.signedIn == false ? "Sign in…" : "Change…") { store.openTerminal("holt account login \(a.id)") }
+        .buttonStyle(.borderless).font(.system(size: 10))
+        .help("Sign \(a.id) in, with this or another email. Opens the vendor's sign-in from Terminal.")
     }
   }
 
@@ -829,6 +919,17 @@ struct NowTab: View {
       SectionHeader(title: "Running", trailing: running.isEmpty ? "nothing" : "\(running.count)")
       ForEach(running) { JobRow(j: $0) }
 
+      if !store.sessions.isEmpty {
+        let busy = store.sessions.filter(\.busy)
+        SectionHeader(title: "Claude sessions", trailing: "\(busy.count) working · \(store.sessions.count - busy.count) idle")
+        ForEach(busy) { SessionRow(s: $0) }
+      }
+
+      if !store.queued.isEmpty {
+        SectionHeader(title: "Queued", trailing: "\(store.queued.count)")
+        ForEach(store.queued) { QueuedRow(t: $0) }
+      }
+
       SectionHeader(title: "Accounts", trailing: "\(store.accounts.count)")
       ForEach(store.accounts) { AccountRow(a: $0) }
 
@@ -872,7 +973,7 @@ struct AccountCard: View {
   var body: some View {
     Card {
       HStack(alignment: .top) {
-        AccountRow(a: a)
+        AccountRow(a: a, alwaysEmail: open)
         Button { store.focus = open ? nil : a.id } label: {
           Image(systemName: open ? "chevron.up" : "slider.horizontal.3").font(.system(size: 11))
         }
