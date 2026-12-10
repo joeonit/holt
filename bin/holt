@@ -13,11 +13,14 @@
 #               holt send T "message"              holt cancel T         holt attach T
 #               holt verify T     holt merge T [--skip-test] [--clean]    holt clean T|--merged [--discard]
 #   Accounts    holt accounts       holt account add|login|rm ACCOUNT [--on MACHINE]
+#               holt account set ACCOUNT role|pause_5h|pause_7d|downgrade_5h|max_workers VALUE
+#               holt account unset ACCOUNT KEY    holt account default ACCOUNT
 #               holt usage [ACCOUNT...] [--refresh]
 #   Machines    holt machines       holt machine add NAME SSH_HOST [--slots N] [--roles R] [--tmux S]
-#               holt machine install NAME
+#               holt machine install NAME         holt machine set NAME slots|roles|tmux|host VALUE
 #   Overview    holt dash [--json]     (everything at a glance; the menu-bar app reads --json)
 #   Setup       holt init     holt install [--no-plugin]     holt doctor     holt route [KIND]
+#               holt config [--json] | get KEY | set KEY VALUE | unset KEY
 #   In workers  holt report done|blocked|question "text"
 #
 # Accounts are vendor:name (claude:main, claude:b, codex:main, agy:main); "b" means claude:b.
@@ -58,12 +61,13 @@ case $cmd in
   machines) cmd_machines "$@" ;;
   machine) cmd_machine "$@" ;;
   route) cmd_route "$@" ;;
+  config) cmd_config "$@" ;;
   dash | dashboard) cmd_dash "$@" ;;
   init) cmd_init "$@" ;;
   install) cmd_install "$@" ;;
   doctor) cmd_doctor "$@" ;;
   hook) cmd_hook "$@" ;;
   version | --version | -V) echo "holt $HOLT_VERSION" ;;
-  help | -h | --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' ;;
+  help | -h | --help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) holt_die "unknown command '$cmd' (holt help)" ;;
 esac

@@ -89,11 +89,12 @@ $(agent_call "$m" accounts 2>/dev/null | jq -c --arg m "$m" '. + {machine:$m}')"
   if [ "$json" = 1 ]; then
     for a in $(holt_list_accounts); do
       m=$(holt_account_machine "$a"); u=$(usage_json "$a")
-      printf '%s\n' "$states" | jq -c --arg a "$a" --arg m "$m" --argjson u "$u" 'select(.account == $a and .machine == $m) | . + {usage:$u}' 2>/dev/null
+      printf '%s\n' "$states" | jq -c --arg a "$a" --arg m "$m" --argjson u "$u" --arg role "$(holt_account_role "$a")" \
+        'select(.account == $a and .machine == $m) | . + {usage:$u, role:$role}' 2>/dev/null
     done
     return
   fi
-  printf '%s%-14s %-8s %-10s %-9s %-6s %-6s %s%s\n' "$C_DIM" ACCOUNT MACHINE SIGNED-IN PLAN 5H 7D "SIGN-IN ENDS" "$C_0"
+  printf '%s%-14s %-8s %-7s %-10s %-9s %-6s %-6s %s%s\n' "$C_DIM" ACCOUNT MACHINE ROLE SIGNED-IN PLAN 5H 7D "SIGN-IN ENDS" "$C_0"
   for a in $(holt_list_accounts); do
     m=$(holt_account_machine "$a")
     local line acc_key=$a
@@ -102,7 +103,7 @@ $(agent_call "$m" accounts 2>/dev/null | jq -c --arg m "$m" '. + {machine:$m}')"
     signed=$(printf '%s' "$line" | jq -r '.signed_in // empty' 2>/dev/null)
     case $signed in true) signed="${C_GRN}yes${C_0}" ;; false) signed="${C_RED}no${C_0}" ;; *) signed="${C_DIM}?${C_0}" ;; esac
     u=$(usage_json "$a")
-    printf '%-14s %-8s %-19s %-9s %s  %s  %s\n' "$a" "$m" "$signed" "$(printf '%s' "$line" | jq -r '.plan // "-"' 2>/dev/null)" \
+    printf '%-14s %-8s %-7s %-19s %-9s %s  %s  %s\n' "$a" "$m" "$(holt_account_role "$a")" "$signed" "$(printf '%s' "$line" | jq -r '.plan // "-"' 2>/dev/null)" \
       "$(pct_color "$(printf '%s' "$u" | jq -r '.five_hour // empty')")" "$(pct_color "$(printf '%s' "$u" | jq -r '.seven_day // empty')")" \
       "$(printf '%s' "$line" | jq -r '.ends // "-" | tostring | .[0:10]' 2>/dev/null)"
   done
@@ -113,9 +114,90 @@ cmd_account() {
   case $sub in
     add) account_add "$@" ;;
     login) account_login "$@" ;;
-    rm | remove) local a; a=$(holt_norm_account "${1:?account}"); local f; f=$(holt_accounts_file)
-      awk -v a="$a" '$1 != a' "$f" >"$f.tmp" && mv "$f.tmp" "$f"; echo "removed $a from the registry (its folder and login are untouched)" ;;
-    *) holt_die "holt account add|login|rm ACCOUNT" ;;
+    set) account_set "$@" ;;
+    unset) local a k; a=$(holt_norm_account "${1:?usage: holt account unset ACCOUNT KEY}"); k=${2:?key}
+      case " $HOLT_ACCOUNT_KEYS " in *" $k "*) ;; *) holt_die "account keys: $HOLT_ACCOUNT_KEYS" ;; esac
+      holt_cfg_unset "$k.$a"; echo "$a $k: back to the global setting ($(holt_acct_cfg "$a" "$k" "$(cfg_default "$k")"))" ;;
+    default) local a; a=$(holt_norm_account "${1:?usage: holt account default ACCOUNT}")
+      [ -n "$(holt_account_line "$a")" ] || holt_die "$a is not in $(holt_accounts_file)"
+      holt_cfg_set default_worker "$a"; echo "default worker: $a" ;;
+    rm | remove) local a k; a=$(holt_norm_account "${1:?account}"); local f; f=$(holt_accounts_file)
+      awk -v a="$a" '$1 != a' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+      for k in $HOLT_ACCOUNT_KEYS; do holt_cfg_unset "$k.$a"; done
+      [ "$(holt_cfg default_worker)" = "$a" ] && holt_cfg_unset default_worker
+      echo "removed $a from the registry (its folder and login are untouched)" ;;
+    *) holt_die "holt account add|login|set|unset|default|rm ACCOUNT" ;;
+  esac
+}
+
+# holt account set ACCOUNT KEY VALUE: a role, or a limit just for this account.
+account_set() {
+  local a k v
+  a=$(holt_norm_account "${1:?usage: holt account set ACCOUNT role|pause_5h|pause_7d|downgrade_5h|no_fable_7d|max_workers VALUE}")
+  k=${2:?key}; v=${3:?value}
+  [ -n "$(holt_account_line "$a")" ] || holt_die "$a is not in $(holt_accounts_file) (holt account add $a)"
+  case " $HOLT_ACCOUNT_KEYS " in *" $k "*) ;; *) holt_die "account keys: $HOLT_ACCOUNT_KEYS" ;; esac
+  cfg_check "$k" "$v"
+  holt_cfg_set "$k.$a" "$v"
+  echo "$a $k = $v"
+}
+
+# ---------- config ----------
+# Defaults of the keys holt knows. Anything else may still be set; it is kept as written.
+HOLT_CFG_KEYS="default_worker claude_permission_mode agy_mode wait_interval warn_amber warn_red downgrade_5h pause_5h pause_7d no_fable_7d max_workers autocommit_vendors notify_cmd"
+cfg_default() {
+  case $1 in
+    claude_permission_mode | agy_mode) echo auto ;; wait_interval) echo 20 ;;
+    warn_amber) echo 50 ;; warn_red) echo 80 ;; downgrade_5h) echo 75 ;; pause_5h) echo 90 ;;
+    pause_7d) echo 95 ;; no_fable_7d) echo 80 ;; autocommit_vendors) echo codex ;; *) echo "" ;;
+  esac
+}
+
+cfg_check() { # key value -> dies on a value holt can't use
+  local k=${1%%.*} v=$2
+  case $v in *"#"* | *"
+"*) holt_die "a value can't contain # or a newline" ;; esac
+  case $k in
+    warn_amber | warn_red | downgrade_5h | pause_5h | pause_7d | no_fable_7d)
+      case $v in '' | *[!0-9]*) holt_die "$k is a percentage (0-100)" ;; esac
+      [ "$v" -le 100 ] || holt_die "$k is a percentage (0-100)" ;;
+    wait_interval | max_workers)
+      case $v in '' | *[!0-9]*) holt_die "$k is a whole number" ;; esac
+      [ "$v" -ge 1 ] || holt_die "$k must be at least 1" ;;
+    role) case $v in both | lead | worker | off) ;; *) holt_die "role: both, lead, worker or off" ;; esac ;;
+    claude_permission_mode) case $v in auto | acceptEdits | dontAsk | bypassPermissions) ;; *) holt_die "claude_permission_mode: auto, acceptEdits, dontAsk or bypassPermissions" ;; esac ;;
+    agy_mode) case $v in auto | accept-edits) ;; *) holt_die "agy_mode: auto or accept-edits" ;; esac ;;
+    default_worker) [ -n "$(holt_account_line "$(holt_norm_account "$v")")" ] || holt_die "$v is not in $(holt_accounts_file)" ;;
+  esac
+  return 0
+}
+
+# Every known key with its value now (file, else default), as one JSON object.
+cfg_json() {
+  local k
+  for k in $HOLT_CFG_KEYS; do printf '%s\t%s\n' "$k" "$(holt_cfg "$k" "$(cfg_default "$k")")"; done |
+    jq -R -n '[inputs | split("\t") | {key: .[0], value: (.[1] // "" | if test("^[0-9]+$") then tonumber else . end)}] | from_entries'
+}
+
+cmd_config() {
+  local sub=${1:-list}; [ $# -gt 0 ] && shift
+  case $sub in
+    list | --json)
+      if [ "$sub" = --json ] || [ "${1:-}" = --json ]; then cfg_json; return; fi
+      local k v
+      for k in $HOLT_CFG_KEYS; do
+        v=$(holt_cfg "$k"); if [ -n "$v" ]; then printf '%-24s %s\n' "$k" "$v"
+        else v=$(cfg_default "$k"); printf '%-24s %s%s (default)%s\n' "$k" "$C_DIM" "${v:--}" "$C_0"; fi
+      done
+      holt_records "$(holt_config_file)" | awk -F= '{ k = $1; gsub(/[[:space:]]/, "", k) } k ~ /\./ { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); printf "%-24s %s\n", k, v }' ;;
+    get) local k=${1:?usage: holt config get KEY}; holt_cfg "$k" "$(cfg_default "$k")"; echo ;;
+    set) local k=${1:?usage: holt config set KEY VALUE}; [ $# -ge 2 ] || holt_die "usage: holt config set KEY VALUE"
+      case $k in *[!A-Za-z0-9_.:-]*) holt_die "bad key '$k'" ;; esac
+      cfg_check "$k" "$2"; holt_cfg_set "$k" "$2"; echo "$k = $2" ;;
+    unset) local k=${1:?usage: holt config unset KEY} d; holt_cfg_unset "$k"; d=$(cfg_default "${k%%.*}")
+      echo "$k: ${d:+default ($d)}${d:-not set}" ;;
+    path) holt_config_file ;;
+    *) holt_die "holt config [list|--json] | get KEY | set KEY VALUE | unset KEY | path" ;;
   esac
 }
 
@@ -227,9 +309,28 @@ cmd_machine() {
         holt_die "copy failed"
       agent_call "$name" version || holt_die "holt-agent does not run on $name (needs bash, git and jq there)"
       agent_call "$name" probe | jq -r '"  \(.host): \(.os), \(.mem_total_mb / 1024 | floor) GB RAM, claude \(.claude), codex \(.codex), agy \(.agy)"' ;;
+    set)
+      local name=${1:?usage: holt machine set NAME slots|roles|tmux|host VALUE} key=${2:?key} val=${3:?value} n f
+      case $key in
+        host) n=2 ;; slots) n=3; case $val in '' | *[!0-9]*) holt_die "slots is a whole number" ;; esac ;;
+        roles) n=4; case $val in *[!A-Za-z0-9_,-]*) holt_die "roles: comma-separated words, no spaces" ;; esac ;;
+        tmux) n=5 ;; *) holt_die "machine keys: host slots roles tmux" ;;
+      esac
+      case $val in *[[:space:]#]*) holt_die "no spaces or # in a machine field" ;; esac
+      mkdir -p "$HOLT_CONFIG_DIR"; f=$(holt_machines_file); touch "$f"
+      if [ -z "$(holt_machine_line "$name")" ]; then
+        [ "$name" = local ] || holt_die "no machine '$name' (holt machine add)"
+        printf '%-7s %-20s %-3s %-30s %s\n' local - 3 lead -  >>"$f"
+      fi
+      awk -v m="$name" -v n="$n" -v v="$val" '
+        { s = $0; sub(/#.*/, "", s); split(s, w, " ") }
+        w[1] == m && !done { for (i = 1; i <= 5; i++) if (w[i] == "") w[i] = (i == 3 ? 2 : "-")
+                             w[n] = v; printf "%-7s %-20s %-3s %-30s %s\n", w[1], w[2], w[3], w[4], w[5]; done = 1; next }
+        { print }' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+      echo "$name $key = $val" ;;
     rm | remove)
       local f; f=$(holt_machines_file); awk -v n="${1:?name}" '$1 != n' "$f" >"$f.tmp" && mv "$f.tmp" "$f"; echo "removed $1" ;;
-    *) holt_die "holt machine add|install|rm" ;;
+    *) holt_die "holt machine add|install|set|rm" ;;
   esac
 }
 

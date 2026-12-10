@@ -40,6 +40,21 @@ eval "$(env_lines)"
   w claude:main claude 64 41 5400; w claude:b claude 22 18 9000; w claude:c claude 91 60 1800
   w claude:d claude 8 12 16000; w codex:main codex 33 12 7000; w agy:main agy 12 5 20000
   touch -t 209901010000 "$HOME/.local/state/holt/usage/"*.json   # keep the demo numbers "fresh"
+  # A week of made-up usage history for HoltBar's Stats tab (HoltBar records the real thing).
+  awk -v now="$now" 'BEGIN {
+    n = split("claude:main 64 41,claude:b 22 18,claude:c 91 60,claude:d 8 12,codex:main 33 12,agy:main 12 5", acc, ",")
+    printf "{"
+    for (a = 1; a <= n; a++) {
+      split(acc[a], f, " "); printf "%s\"%s\":[", (a > 1 ? "," : ""), f[1]
+      for (i = 0; i < 672; i++) {
+        t = now - 7 * 86400 + i * 900; ph = (t % 18000) / 18000
+        five = f[2] * ph * 1.2; if (five > 100) five = 100
+        week = f[3] - (now - t) / 86400 * 4; if (week < 0) week = 0
+        printf "%s{\"t\":%d,\"f\":%.1f,\"s\":%.1f}", (i ? "," : ""), t, five, week
+      }
+      printf "]"
+    }
+    print "}" }' >"$HOME/.local/state/holt/holtbar-usage.json"
   mkdir -p "$D/shop" && cd "$D/shop" && git init -q && echo "# shop" >README.md && git add . && git commit -qm init
   printf 'Add a checkout form.\nSTUB:slow\n' | holt task new "Checkout form validation" --brief-file - --owns 'src/checkout/**'
   printf 'Fix the cart total.\nSTUB:done\n' | holt task new "Cart total rounds wrong" --brief-file -

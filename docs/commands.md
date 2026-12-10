@@ -237,9 +237,37 @@ Registers an account, sets up its profile and signs it in.
 Signs the account in on its machine (`claude auth login`, `codex login`, `agy login`). For a remote
 machine it opens an interactive SSH session for the browser step.
 
+### `holt account set ACCOUNT KEY VALUE`
+
+A role, or a limit that only this account has. Stored in `~/.config/holt/config` as
+`KEY.ACCOUNT = VALUE` and wins over the global key.
+
+| Key | Values | Meaning |
+|---|---|---|
+| `role` | `both` *(default)*, `lead`, `worker`, `off` | `lead`: the orchestrator's account; `holt spawn` refuses to give it worker tasks. `worker`: workers only. `off`: no new work. `--force` overrides |
+| `pause_5h`, `pause_7d` | 0-100 | refuse new work at this 5-hour / weekly usage |
+| `downgrade_5h` | 0-100 | new Claude workers drop to Sonnet at this 5-hour usage |
+| `no_fable_7d` | 0-100 | no Fable above this weekly usage |
+| `max_workers` | 1 or more | how many workers this account may run at once, across every repo holt knows |
+
+```bash
+holt account set claude:main role lead      # the lead's account plans and reviews only
+holt account set claude:c pause_5h 70       # keep claude:c's last 30 % for yourself
+holt account set claude:b max_workers 2
+```
+
+### `holt account unset ACCOUNT KEY`
+
+Back to the global setting.
+
+### `holt account default ACCOUNT`
+
+Makes it the account `holt spawn` uses when neither `--as` nor the task names one
+(`default_worker`).
+
 ### `holt account rm ACCOUNT`
 
-Removes it from the registry. The profile folder and its login stay.
+Removes it from the registry, with its own settings. The profile folder and its login stay.
 
 ### `holt usage [ACCOUNT...] [--refresh] [--json]`
 
@@ -276,6 +304,10 @@ login Keychain (Antigravity) must start inside it.
 Copies holt to the machine (`~/.local/share/holt`, linked into `~/.local/bin`) and checks that
 `holt-agent` runs. Run it again after updating holt; `holt doctor` warns when versions differ.
 
+### `holt machine set NAME slots|roles|tmux|host VALUE`
+
+Changes one field of a machine: `holt machine set air slots 3`, `holt machine set air roles browser,heavy`.
+
 ### `holt machine rm NAME`
 
 Removes it from the registry.
@@ -299,6 +331,18 @@ profiles it finds (`~/.claude`, `~/.claude-*`, `~/.codex*`, `agy`). It never ove
 Checks tools, API keys that would override the profiles' logins, every machine (reachable,
 version, battery), every account (signed in, the same login in two profiles), the plugin, and the
 current repo's board (lost or failed jobs) and hooks. Exit code 0 means OK, 1 warnings, 2 broken.
+
+### `holt config [--json] | get KEY | set KEY VALUE | unset KEY | path`
+
+Reads and writes `~/.config/holt/config` (the keys are in
+[limits-and-models.md](limits-and-models.md#config-keys)). With no argument, every key with its
+value, marking defaults; `--json` gives them as one object. `set` checks the value (percentages
+0-100, known roles and permission modes, registered accounts) and keeps the file's comments.
+
+```bash
+holt config set pause_5h 85
+holt config unset pause_5h        # back to 90
+```
 
 ### `holt route [KIND]`
 

@@ -5,14 +5,15 @@
 
 **One lead agent. All your subscriptions. Every machine you own.**
 
-holt lets one Claude Code session (the *lead*) hand parts of a coding task to *workers*. Each
+holt lets one agent session (the *lead*, or orchestrator) hand parts of a coding task to
+*workers*. The lead can be Claude Code, Codex, T3 Code or any agent that runs shell commands. Each
 worker is a headless session on one of **your own** accounts (Claude, Codex or Antigravity), in its
 own git worktree and branch, on the machine where that account is signed in: this Mac, the
 MacBook Air on your desk, or a server far away. The lead waits, reviews, and merges.
 
 ```
                          ┌───────────────── you ─────────────────┐
-                         │  Claude Code Desktop (the lead)       │   HoltBar (menu bar)
+                         │  the lead: Claude Code, Codex, ...    │   HoltBar (menu bar)
                          │  + holt:orchestrate skill             │   ▶2 !1 64%
                          └──────────────┬────────────────────────┘
                      holt task / spawn / wait / merge
@@ -22,8 +23,6 @@ MacBook Air on your desk, or a server far away. The lead waits, reviews, and mer
    worktree + branch per task     worktree + branch per task      worktree + branch per task
          └──────────── results come back as git branches ───────────────┘
 ```
-
-![HoltBar](docs/images/holtbar.png)
 
 ## What you get
 
@@ -41,7 +40,57 @@ MacBook Air on your desk, or a server far away. The lead waits, reviews, and mer
   verify and merge. It also adds `/holt:lead`, `/holt:status` and `/holt:review`, plus a reviewer
   subagent and a start-up hook that lists open tasks.
 - **HoltBar**, a native menu-bar app. It shows your accounts with their limits, every machine, what
-  each worker is doing right now (including over SSH), and what needs you, and notifies you.
+  each worker is doing right now (including over SSH), and what needs you, and notifies you. You can
+  also run holt from it: add accounts and machines, give each account a role (lead or worker),
+  set limits, answer a worker's question, merge, stop or discard work, and see stats over time.
+
+## Pick your orchestrator
+
+holt doesn't decide who the lead is. It's a plain CLI on top of git and SSH, and it's open source,
+so the orchestrator is whatever you like:
+
+- **Claude Code** (CLI or Desktop): `holt install` adds a plugin with the `orchestrate` skill and
+  `/holt:lead`, so it knows the workflow from the start.
+- **Codex, T3 Code, or any other agent** that can run shell commands: point it at
+  [plugin/skills/orchestrate/SKILL.md](plugin/skills/orchestrate/SKILL.md) (for example from your
+  `AGENTS.md`) and [docs/commands.md](docs/commands.md). They're plain Markdown, and the agent uses
+  the same `holt` commands.
+- **You**, by hand: every step is a `holt` command, and HoltBar has buttons for most of them.
+
+Set the lead's own account to the **Lead** role (HoltBar → Accounts, or
+`holt account set claude:main role lead`) so holt keeps worker tasks off it and leaves its quota
+for planning and review. Mark the others **Worker**, or leave them as both.
+
+## HoltBar
+
+<table>
+<tr>
+<td><img src="docs/images/holtbar-now-actions.png" width="270" alt="Now: what needs you, with reply, merge and discard"></td>
+<td><img src="docs/images/holtbar-accounts.png" width="270" alt="Accounts: role, default worker, per-account limits"></td>
+<td><img src="docs/images/holtbar-stats.png" width="270" alt="Stats: usage over time, tasks and spend per account"></td>
+</tr>
+<tr>
+<td align="center"><b>Now</b>: answer, merge, stop, discard</td>
+<td align="center"><b>Accounts</b>: add, roles, limits</td>
+<td align="center"><b>Stats</b>: usage over time, spend</td>
+</tr>
+<tr>
+<td><img src="docs/images/holtbar-machines.png" width="270" alt="Machines: slots, roles, RAM and disk, install holt"></td>
+<td><img src="docs/images/holtbar-settings.png" width="270" alt="Settings: default worker, global limits"></td>
+<td></td>
+</tr>
+<tr>
+<td align="center"><b>Machines</b>: add, slots, RAM and disk</td>
+<td align="center"><b>Settings</b>: default worker, limits</td>
+<td></td>
+</tr>
+</table>
+
+Each button runs the matching `holt` command. The only step that needs a terminal is signing an
+account in, because that's the vendor's own browser login. A few optional shortcuts (SSH, following
+a live log) also open one. macOS 13 or later. **A Linux tray app is
+coming soon**; until then, `holt dash` gives the same overview in any terminal. See
+[docs/menubar.md](docs/menubar.md).
 
 ## Install (macOS or Linux)
 
@@ -88,12 +137,13 @@ holt result t01                              # its report, commits and diff stat
 holt merge t01 --clean                       # done-test, merge, remove the worktree
 ```
 
-You normally don't type these. Open the repo in **Claude Code Desktop** and say:
+You normally don't type these. Your lead types them. In **Claude Code** with the plugin, say:
 
 > /holt:lead add validation to the checkout form and fix the cart rounding bug
 
 The lead reads the board, accounts and machines, proposes a plan table (task, files, done-test,
-account and machine, model), waits for your "go", then runs it to merged.
+account and machine, model), waits for your "go", then runs it to merged. With another agent as
+the lead, give it the same request along with the skill file (see *Pick your orchestrator*).
 
 ## Documentation
 
@@ -104,7 +154,7 @@ account and machine, model), waits for your "go", then runs it to merged.
 | [docs/accounts.md](docs/accounts.md) | Claude, Codex and Antigravity accounts: profiles, sign-in, what's allowed |
 | [docs/machines.md](docs/machines.md) | Adding the Air, a Linux box or a cloud server; what runs where |
 | [docs/limits-and-models.md](docs/limits-and-models.md) | Usage limits, the routing table, effort levels, config keys |
-| [docs/menubar.md](docs/menubar.md) | HoltBar: what each part shows, clicks, settings |
+| [docs/menubar.md](docs/menubar.md) | HoltBar: each tab, what you can do from it, settings |
 | [docs/architecture.md](docs/architecture.md) | How it works: board, jobs, drivers, git as the result bus, files on disk |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | When something goes wrong |
 | [docs/cliproxyapi.md](docs/cliproxyapi.md) | API proxies such as CLIProxyAPI: why not (yet), and how one would plug in |
@@ -122,7 +172,7 @@ account and machine, model), waits for your "go", then runs it to merged.
 ## Tests
 
 ```bash
-tests/test-holt          # 64 end-to-end checks with stub CLIs and a fake ssh: no quota used
+tests/test-holt          # 79 end-to-end checks with stub CLIs and a fake ssh: no quota used
 tests/demo /tmp/holt-demo   # a throwaway holt world to try commands or HoltBar in
 ```
 

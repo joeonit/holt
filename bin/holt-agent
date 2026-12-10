@@ -254,7 +254,7 @@ status_json() {
   fi
   if [ -d "$wt" ]; then
     head=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null)
-    dirty=$(git -C "$wt" status --porcelain 2>/dev/null | awk 'END { print NR }')
+    dirty=$(git --no-optional-locks -C "$wt" status --porcelain 2>/dev/null | awk 'END { print NR }')
     base=$(jget "$job" base)
     [ -n "$base" ] && ahead=$(git -C "$wt" rev-list --count "$base..HEAD" 2>/dev/null || echo 0)
   fi
@@ -398,13 +398,17 @@ cmd_probe() {
     ncpu=$(nproc 2>/dev/null || echo 1); load=$(awk '{print $1}' /proc/loadavg)
   fi
   for d in "$JOBS"/*/; do [ -d "$d" ] || continue; alive "$(basename "$d")" && running=$((running + 1)); done
+  local disk_total disk_free
+  read -r disk_total disk_free < <(df -Pk "$HOME" 2>/dev/null | awk 'NR == 2 { printf "%d %d", $2 / 1024, $4 / 1024 }')
   v_claude=$(claude --version 2>/dev/null | awk '{print $1}')
   v_codex=$(codex --version 2>/dev/null | awk '{print $NF}')
   v_agy=$(agy --version 2>/dev/null | head -1)
   jq -cn --arg host "$(hostname -s)" --arg os "$os" --argjson mem_total "${mem_total:-0}" --argjson mem_free "${mem_free:-0}" \
     --argjson ncpu "${ncpu:-1}" --arg load "$load" --argjson running "$running" --arg power "$power" \
     --arg claude "$v_claude" --arg codex "$v_codex" --arg agy "$v_agy" --arg holt "$HOLT_VERSION" \
-    '{host:$host, os:$os, mem_total_mb:$mem_total, mem_free_mb:$mem_free, cpus:$ncpu, load:$load, running_jobs:$running,
+    --argjson disk_total "${disk_total:-0}" --argjson disk_free "${disk_free:-0}" \
+    '{host:$host, os:$os, mem_total_mb:$mem_total, mem_free_mb:$mem_free, disk_total_mb:$disk_total, disk_free_mb:$disk_free,
+      cpus:$ncpu, load:$load, running_jobs:$running,
       power:$power, holt:$holt, claude:$claude, codex:$codex, agy:$agy}'
 }
 

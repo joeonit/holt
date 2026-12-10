@@ -21,8 +21,11 @@ dash_tasks() {
         jq -cn --arg repo "$(basename "$r")" --arg root "$r" --arg id "$(fm_get "$f" id)" --arg title "$(fm_get "$f" title)" \
           --arg status "$(fm_get "$f" status)" --arg account "$(fm_get "$f" account)" --arg machine "$(fm_get "$f" machine)" \
           --arg job "$(fm_get "$f" job)" --arg summary "$(fm_get "$f" result_summary)" --arg updated "$(fm_get "$f" updated)" \
+          --arg created "$(fm_get "$f" created)" --arg cost "$(fm_get "$f" cost)" --arg kind "$(fm_get "$f" kind)" \
+          --arg model "$(fm_get "$f" model)" --arg test "$(fm_get "$f" result_test)" --arg commits "$(fm_get "$f" result_commits)" \
           '{repo:$repo, root:$root, id:$id, title:$title, status:$status, account:$account, machine:$machine,
-            job:$job, summary:$summary, updated:$updated}'
+            job:$job, summary:$summary, updated:$updated, created:$created, cost:$cost, kind:$kind, model:$model,
+            test:$test, commits:($commits | tonumber? // 0)}'
       done
     done
 }
@@ -43,24 +46,34 @@ dash_json() {
   {
     for m in $(holt_list_machines); do
       jq -cn --arg name "$m" --arg host "$(holt_machine_host "$m")" --arg slots "$(holt_machine_field "$m" 3)" \
-        --arg roles "$(holt_machine_field "$m" 4)" --slurpfile d "$tmp/m.$m" \
-        '{name:$name, host:$host, slots:($slots | tonumber? // 0), roles:($roles | split(",")),
+        --arg roles "$(holt_machine_field "$m" 4)" --arg tmux "$(holt_machine_field "$m" 5)" --slurpfile d "$tmp/m.$m" \
+        '{name:$name, host:$host, slots:($slots | tonumber? // 0), roles:($roles | split(",")), tmux:$tmux,
           reachable:($d | length > 0), data:($d[0] // null)}'
     done
   } >"$tmp/machines"
+  local dw k ov lim; dw=$(holt_cfg default_worker)
   for a in $(holt_list_accounts); do
-    jq -cn --arg a "$a" --arg v "$(holt_vendor "$a")" --arg m "$(holt_account_machine "$a")" '{account:$a, vendor:$v, machine:$m}'
+    ov=""; lim=""
+    for k in pause_5h pause_7d downgrade_5h no_fable_7d max_workers; do
+      [ -n "$(holt_cfg "$k.$a")" ] && ov="$ov $k"
+      lim="$lim $k=$(holt_acct_cfg "$a" "$k" "$(cfg_default "$k")")"
+    done
+    jq -cn --arg a "$a" --arg v "$(holt_vendor "$a")" --arg m "$(holt_account_machine "$a")" --arg role "$(holt_account_role "$a")" \
+      --arg dw "$dw" --arg ov "$ov" --arg lim "$lim" \
+      '{account:$a, vendor:$v, machine:$m, role:$role, default:($a == $dw), overrides:($ov | split(" ") | map(select(. != ""))),
+        limits:($lim | split(" ") | map(select(. != "") | split("=") | {key:.[0], value:(.[1] | tonumber? // null)}) | from_entries)}'
   done >"$tmp/accounts"
 
+  cfg_json >"$tmp/config"
   jq -n --slurpfile machines "$tmp/machines" --slurpfile accounts "$tmp/accounts" --slurpfile usage "$tmp/usage" \
-    --slurpfile tasks "$tmp/tasks" --arg version "$HOLT_VERSION" --argjson now "$(holt_epoch)" \
+    --slurpfile tasks "$tmp/tasks" --slurpfile config "$tmp/config" --arg version "$HOLT_VERSION" --argjson now "$(holt_epoch)" \
     --argjson amber "$(holt_cfg warn_amber 50)" --argjson red "$(holt_cfg warn_red 80)" \
     --argjson pause5 "$(holt_cfg pause_5h 90)" --argjson pause7 "$(holt_cfg pause_7d 95)" '
     def lvl($p): if $p == null then "unknown" elif $p >= $red then "red" elif $p >= $amber then "amber" else "ok" end;
     ($machines | map(. as $m | ($m.data.jobs // []) | map(. + {machine:$m.name})) | add // []) as $jobs |
     ($machines | map(. as $m | ($m.data.accounts // []) | map(. + {machine:$m.name})) | add // []) as $signins |
     {
-      generated: $now, version: $version,
+      generated: $now, version: $version, config: ($config[0] // {}),
       accounts: [ $accounts[] | . as $a
         | ($usage | map(select(.account == $a.account)) | .[0] // {}) as $u
         | ($signins | map(select(.machine == $a.machine and
@@ -72,11 +85,11 @@ dash_json() {
             seven_resets: ($u.seven_resets // null), usage_source: ($u.source // null), usage_age_s: ($u.age_s // null),
             running: $run,
             level: (if $s.signed_in == false then "signed_out"
-                    elif (($u.five_hour // 0) >= $pause5) or (($u.seven_day // 0) >= $pause7) then "limit"
+                    elif (($u.five_hour // 0) >= ($a.limits.pause_5h // $pause5)) or (($u.seven_day // 0) >= ($a.limits.pause_7d // $pause7)) then "limit"
                     else lvl([($u.five_hour // null), ($u.seven_day // null)] | map(select(. != null)) | max) end)
           } ],
-      machines: [ $machines[] | {name, host, slots, roles, reachable}
-        + (if .data then (.data.probe | {os, mem_total_mb, mem_free_mb, cpus, load, power, holt,
+      machines: [ $machines[] | {name, host, slots, roles, tmux, reachable}
+        + (if .data then (.data.probe | {os, mem_total_mb, mem_free_mb, disk_total_mb, disk_free_mb, cpus, load, power, holt,
               claude, codex, agy, running: .running_jobs}) else {} end) ],
       jobs: [ $jobs[] | {machine, job, task, title, repo: .repo_name, state, account, vendor, model, effort,
               started, finished, last_event, idle_s: (if .last_event > 0 then $now - .last_event else null end),
@@ -87,7 +100,8 @@ dash_json() {
              then (if $js == "completed" then "review" else $js end) else $t.status end) as $st
         | select($st == "review" or $st == "input-required" or $st == "failed" or $st == "limited" or $st == "lost")
         | $t + {status: $st} ],
-      tasks_open: ([ $tasks[] | select(.status != "merged" and .status != "dropped") ] | length)
+      tasks_open: ([ $tasks[] | select(.status != "merged" and .status != "dropped") ] | length),
+      tasks: [ $tasks[] | {repo, root, id, title, status, account, machine, kind, model, cost, test, commits, created, updated} ]
     }
     | .summary = {
         accounts: (.accounts | length),

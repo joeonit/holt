@@ -140,6 +140,29 @@ holt_cfg() {
   if [ -n "$v" ]; then printf '%s' "$v"; else printf '%s' "${2:-}"; fi
 }
 
+# Per-account settings live in the same file as "KEY.ACCOUNT = VALUE" (pause_5h.claude:b = 70)
+# and win over the global "KEY = VALUE".
+HOLT_ACCOUNT_KEYS="role pause_5h pause_7d downgrade_5h no_fable_7d max_workers"
+holt_acct_cfg() { holt_cfg "$2.$1" "$(holt_cfg "$2" "${3:-}")"; }
+# both (default): lead sessions and workers; lead: the orchestrator's account, no worker tasks;
+# worker: workers only; off: no new work.
+holt_account_role() { holt_cfg "role.$1" both; }
+
+# Write "key = value" into the config file: replaces the key's live line, or appends one.
+# Comments and every other line stay as they are.
+holt_cfg_set() {
+  local k=$1 v=$2 f tmp
+  f=$(holt_config_file); mkdir -p "$HOLT_CONFIG_DIR"; [ -e "$f" ] || : >"$f"
+  tmp=$(mktemp "$f.XXXXXX") || return 1
+  awk -v k="$k" -v v="$v" -v del="${3:-}" '
+    { s = $0; sub(/#.*/, "", s); i = index(s, "="); kk = i ? substr(s, 1, i - 1) : ""; gsub(/[[:space:]]/, "", kk) }
+    i && kk == k { if (!done && del == "") print k " = " v; done = 1; next }
+    { print }
+    END { if (!done && del == "") print k " = " v }' "$f" >"$tmp" && cat "$tmp" >"$f"
+  rm -f "$tmp"
+}
+holt_cfg_unset() { holt_cfg_set "$1" "" delete; }
+
 # ---------- git / repo ----------
 # The lead's checkout: the main worktree of whatever repo we are in.
 holt_main_root() {

@@ -45,6 +45,9 @@ Choosing accounts (`references/routing.md` has the full table):
 - Pick the model by the job: `holt route` (implement → sonnet/medium, search → haiku/low,
   review → opus/high, risky second opinion → codex, bulk mechanical → agy).
 - Prefer accounts under 50 % of their 5-hour window. Say which accounts are near a limit.
+- Respect roles (`holt accounts` shows them): never assign tasks to a `lead` account (that's yours)
+  or an `off` one. `holt spawn` refuses them, and accounts may also have their own limits and a
+  `max_workers` cap.
 - **The user decides the accounts.** You propose; never move work to another account on your own
   because one hit a limit. Ask.
 - Work that needs a browser, computer use or macOS goes to a machine with that role

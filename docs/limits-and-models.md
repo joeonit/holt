@@ -60,13 +60,19 @@ counts as 0 %.
 | 5h ≥ 90 % (`pause_5h`) or 7d ≥ 95 % (`pause_7d`) | `holt spawn` refuses. `--force` overrides |
 | the account hits its limit mid-task | the task becomes `limited`; you're told |
 
+Every threshold can also be set for one account (`holt account set claude:c pause_5h 70`, or
+HoltBar → Accounts); the account's own value wins. `max_workers` caps how many workers an account
+runs at once (globally or per account; no cap by default). An account's **role** also counts:
+`holt spawn` refuses accounts whose role is `lead` (the orchestrator's account) or `off`.
+
 **holt never moves work to another account by itself.** Choosing accounts is yours (or the lead
 proposes and you approve). Automatic account rotation is what gets accounts flagged, and it is
 outside Anthropic's terms for consumer plans.
 
 ## Config keys
 
-`~/.config/holt/config` (`key = value`, `#` comments):
+`~/.config/holt/config` (`key = value`, `#` comments). Edit it by hand, with `holt config set`, or
+in HoltBar's Settings tab:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -81,6 +87,8 @@ outside Anthropic's terms for consumer plans.
 | `downgrade_5h` | `75` | see above |
 | `no_fable_7d` | `80` | see above |
 | `pause_5h`, `pause_7d` | `90`, `95` | see above |
+| `max_workers` | — | workers one account may run at once |
+| `KEY.ACCOUNT` | — | that account's own value of `role`, `pause_5h`, `pause_7d`, `downgrade_5h`, `no_fable_7d` or `max_workers` (`holt account set`) |
 | `notify_cmd` | — | extra command run by `holt wait --notify`, with the message in `$HOLT_MESSAGE` (for example a Telegram or ntfy push) |
 
 ## Permissions for headless workers

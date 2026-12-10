@@ -19,6 +19,21 @@ agy:main        air
 
 Manage it with `holt account add|login|rm`, or edit it by hand.
 
+## Roles: lead or worker
+
+Every account has a role (`holt account set ACCOUNT role ...`, or HoltBar → Accounts):
+
+| Role | Means |
+|---|---|
+| `both` *(default)* | can run the lead session and take worker tasks |
+| `lead` | the orchestrator's own account. `holt spawn` won't give it worker tasks, so its quota stays for planning and review |
+| `worker` | takes worker tasks only |
+| `off` | no new work (it stays registered) |
+
+The lead itself can be any agent: Claude Code, Codex, T3 Code, or you at a terminal. holt only
+needs to know which account it runs on so it keeps worker tasks off it. `holt account default` picks
+the account `holt spawn` uses when none is named.
+
 ## Claude
 
 | Account | Profile folder | How holt runs it |

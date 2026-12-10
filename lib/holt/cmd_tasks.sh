@@ -157,23 +157,38 @@ cmd_spawn() {
   if [ -z "$model" ] && [ "$rv" = "$vendor" ] && [ "$rm" != - ]; then model=$rm; fi
   [ -n "$effort" ] || effort=${re:-medium}
 
-  # Limits: never switch accounts; refuse, downgrade or warn.
-  local u five week
+  # Role: the lead's own account and accounts turned off take no worker tasks.
+  case $(holt_account_role "$acct") in
+    lead) [ "$force" = 1 ] || holt_die "$acct is the lead (orchestrator) account: it doesn't take worker tasks. Pick a worker account, or --force (holt account set $acct role both)" ;;
+    off) [ "$force" = 1 ] || holt_die "$acct is turned off (role off): holt account set $acct role worker, or --force" ;;
+  esac
+
+  # Limits (per account, else global): never switch accounts; refuse, downgrade or warn.
+  local u five week p5 p7 d5 nf maxw
+  p5=$(holt_acct_cfg "$acct" pause_5h 90); p7=$(holt_acct_cfg "$acct" pause_7d 95)
+  d5=$(holt_acct_cfg "$acct" downgrade_5h 75); nf=$(holt_acct_cfg "$acct" no_fable_7d 80)
   u=$(usage_json "$acct" 300); five=$(printf '%s' "$u" | jq -r '.five_hour // empty' | cut -d. -f1); week=$(printf '%s' "$u" | jq -r '.seven_day // empty' | cut -d. -f1)
   if [ -n "$five" ] || [ -n "$week" ]; then
     echo "  $acct usage: 5h ${five:-?}% · 7d ${week:-?}%"
-    if { [ -n "$five" ] && [ "$five" -ge "$(holt_cfg pause_5h 90)" ]; } || { [ -n "$week" ] && [ "$week" -ge "$(holt_cfg pause_7d 95)" ]; }; then
-      [ "$force" = 1 ] || holt_die "$acct is nearly at its limit; pick another account (your choice) or --force"
+    if { [ -n "$five" ] && [ "$five" -ge "$p5" ]; } || { [ -n "$week" ] && [ "$week" -ge "$p7" ]; }; then
+      [ "$force" = 1 ] || holt_die "$acct is at its limit (pauses at 5h $p5% / 7d $p7%); pick another account (your choice) or --force"
     fi
     if [ "$nodown" = 0 ] && [ "$vendor" = claude ]; then
-      if [ -n "$five" ] && [ "$five" -ge "$(holt_cfg downgrade_5h 75)" ]; then
-        case $model in opus | fable | claude-opus* | claude-fable*) holt_note "5h ≥ $(holt_cfg downgrade_5h 75)%: $model -> sonnet (--no-downgrade keeps it)"; model=sonnet ;; esac
+      if [ -n "$five" ] && [ "$five" -ge "$d5" ]; then
+        case $model in opus | fable | claude-opus* | claude-fable*) holt_note "5h ≥ $d5%: $model -> sonnet (--no-downgrade keeps it)"; model=sonnet ;; esac
         case $effort in high | xhigh | max) effort=medium ;; esac
       fi
-      if [ -n "$week" ] && [ "$week" -ge "$(holt_cfg no_fable_7d 80)" ]; then
-        case $model in fable | claude-fable*) holt_note "7d ≥ $(holt_cfg no_fable_7d 80)%: no Fable; using opus"; model=opus ;; esac
+      if [ -n "$week" ] && [ "$week" -ge "$nf" ]; then
+        case $model in fable | claude-fable*) holt_note "7d ≥ $nf%: no Fable; using opus"; model=opus ;; esac
       fi
     fi
+  fi
+  # How many workers this account may run at once (boards of every repo holt knows).
+  maxw=$(holt_acct_cfg "$acct" max_workers "")
+  if [ -n "$maxw" ] && [ "$force" = 0 ]; then
+    local nw; nw=$(dash_tasks | jq -s --arg a "$acct" --arg id "$TID" --arg root "$ROOT" \
+      '[.[] | select(.account == $a and .status == "working" and (.id != $id or .root != $root))] | length' 2>/dev/null)
+    [ "${nw:-0}" -lt "$maxw" ] || holt_die "$acct already runs $nw of its $maxw workers (holt account set $acct max_workers N, or --force)"
   fi
   [ "$effort" = max ] && [ "$force" = 0 ] && holt_die "max effort costs about twice as much for little gain; pass --force if you mean it"
 

@@ -89,7 +89,7 @@ echo "== limits"
 mkdir -p "$HOME/.local/state/holt/usage"
 echo '{"account":"claude:b","five_hour":95,"seven_day":10,"source":"test"}' >"$HOME/.local/state/holt/usage/claude_b.json"
 printf 'STUB:done\n' | holt task new "Over the limit" --brief-file - --kind review >/dev/null
-out=$(holt spawn t05 --as b 2>&1); has "$out" "nearly at its limit" && ok "spawn refused at 95% 5h" || no "limit: $out"
+out=$(holt spawn t05 --as b 2>&1); has "$out" "at its limit" && ok "spawn refused at 95% 5h" || no "limit: $out"
 echo '{"account":"claude:b","five_hour":80,"seven_day":10,"source":"test"}' >"$HOME/.local/state/holt/usage/claude_b.json"
 out=$(holt spawn t05 --as b 2>&1); has "$out" "-> sonnet" && ok "80% 5h downgrades opus to sonnet" || no "downgrade: $out"
 holt wait t05 --timeout 60 >/dev/null 2>&1; holt merge t05 --clean >/dev/null 2>&1
@@ -147,6 +147,37 @@ out=$(holt status --json 2>&1); printf '%s' "$out" | jq -e 'length >= 9' >/dev/n
 out=$(holt hook session-start 2>&1); has "$out" "t10" && ok "SessionStart hook lists open tasks" || no "hook: $out"
 out=$(HOLT_ROLE=worker holt hook session-start 2>&1); [ -z "$out" ] && ok "hook is silent in workers" || no "hook in worker: $out"
 out=$(holt doctor 2>&1); has "$out" "Machines" && ok "doctor runs" || no "doctor: $out"
+
+echo "== roles, per-account limits, config (what HoltBar edits)"
+cfg="$HOME/.config/holt/config"
+out=$(holt config set pause_5h 85 2>&1); [ "$(holt config get pause_5h)" = 85 ] && ok "config set/get" || no "config set: $out"
+grep -q '^# pause_5h = 90' "$cfg" && ok "config set keeps the comments" || no "config comments: $(cat "$cfg")"
+out=$(holt config set pause_5h 150 2>&1); has "$out" "percentage" && ok "config set checks values" || no "config check: $out"
+out=$(holt config unset pause_5h 2>&1); [ "$(holt config get pause_5h)" = 90 ] && ok "config unset goes back to the default" || no "unset: $out"
+holt config --json | jq -e '.pause_7d == 95 and .warn_amber == 50' >/dev/null && ok "config --json" || no "config --json: $(holt config --json)"
+printf 'STUB:done\n' | holt task new "Role check" --brief-file - >/dev/null
+holt account set main role lead >/dev/null
+out=$(holt spawn t11 --as main 2>&1); has "$out" "lead (orchestrator)" && ok "spawn refuses the lead account" || no "lead role: $out"
+out=$(holt account set b role boss 2>&1); has "$out" "role:" && ok "account set checks roles" || no "bad role: $out"
+holt account set b role off >/dev/null
+out=$(holt spawn t11 --as b 2>&1); has "$out" "turned off" && ok "spawn refuses an account turned off" || no "off role: $out"
+holt account set b role worker >/dev/null
+echo '{"account":"claude:b","five_hour":60,"seven_day":10,"source":"test"}' >"$HOME/.local/state/holt/usage/claude_b.json"
+holt account set b pause_5h 50 >/dev/null
+out=$(holt spawn t11 --as b 2>&1); has "$out" "pauses at 5h 50%" && ok "per-account pause limit" || no "per-account pause: $out"
+holt dash --json | jq -e '.accounts[] | select(.account == "claude:b") | .role == "worker" and .limits.pause_5h == 50 and .overrides == ["pause_5h"] and .level == "limit"' >/dev/null &&
+  ok "dash shows role, own limits and level" || no "dash role/limits: $(holt dash --json | jq -c '.accounts[] | select(.account == "claude:b")')"
+holt account unset b pause_5h >/dev/null; holt account set b max_workers 1 >/dev/null
+printf 'STUB:slow\n' | holt task new "Hog" --brief-file - >/dev/null
+holt spawn t12 --as b >/dev/null 2>&1
+out=$(holt spawn t11 --as b 2>&1); has "$out" "1 of its 1 workers" && ok "per-account max_workers" || no "max_workers: $out"
+holt cancel t12 >/dev/null 2>&1; holt clean t12 --discard --yes >/dev/null 2>&1
+out=$(holt account default b 2>&1); [ "$(holt config get default_worker)" = claude:b ] && ok "account default" || no "default: $out"
+holt dash --json | jq -e '[.tasks[] | select(.id == "t12")] | length == 1' >/dev/null && ok "dash lists every task for stats" || no "dash tasks"
+out=$(holt machine set air slots 4 2>&1); [ "$(holt dash --json | jq '.machines[] | select(.name == "air") | .slots')" = 4 ] && ok "machine set slots" || no "machine set: $out"
+holt account add claude:z --no-login >/dev/null 2>&1; holt account set z max_workers 2 >/dev/null; holt account rm z >/dev/null
+grep -q 'claude:z' "$cfg" && no "account rm leaves its settings" || ok "account rm removes its settings"
+rm -f "$HOME/.local/state/holt/usage/claude_b.json"
 
 echo
 echo "$pass passed, $fail failed  (bash $BASH_VERSION)"
