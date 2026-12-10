@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# A throwaway holt world for trying holt (or HoltBar) without real accounts or quota: stub
+# claude/codex/agy, a fake second machine "air", fake usage numbers, one long-running worker, one
+# finished task and one question.
+#
+#   tests/demo DIR          build it in DIR (must not exist), then print the env to use it
+#   eval "$(tests/demo /tmp/holt-demo)"; holt dash
+#   HOME=/tmp/holt-demo/home ... macos/HoltBar/build/HoltBar.app/Contents/MacOS/HoltBar --snapshot x.png
+set -eu
+here=$(cd -P "$(dirname "$0")" && pwd)
+root=$(cd "$here/.." && pwd)
+D=${1:?usage: tests/demo DIR}
+[ -e "$D" ] && { echo "$D exists" >&2; exit 1; }
+mkdir -p "$D/home" "$D/remotes"
+D=$(cd "$D" && pwd)
+env_lines() {
+  cat <<EOF
+export HOME='$D/home' STUB_DIR='$here/stubs' FAKE_REMOTES='$D/remotes' HOLT_SSH='$here/stubs/fake-ssh' HOLT_FAKE_REMOTES=1
+export PATH='$here/stubs:$root/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin'
+export GIT_AUTHOR_NAME=demo GIT_AUTHOR_EMAIL=demo@example.com GIT_COMMITTER_NAME=demo GIT_COMMITTER_EMAIL=demo@example.com
+unset XDG_CONFIG_HOME XDG_STATE_HOME CLAUDE_CONFIG_DIR CODEX_HOME TMUX
+EOF
+}
+eval "$(env_lines)"
+{
+  cd "$HOME"
+  git config --global init.defaultBranch main
+  mkdir -p .claude && echo '{}' >.claude/settings.json
+  holt init
+  holt account add claude:b --no-login
+  holt account add claude:c --no-login
+  holt account add codex:main --no-login
+  holt machine add air air --slots 2 --roles browser,agy,heavy
+  holt machine install air
+  holt account add claude:d --on air --no-login
+  holt account add agy:main --on air --no-login
+  mkdir -p "$HOME/.local/state/holt/usage"
+  now=$(date +%s)
+  w() { echo "{\"account\":\"$1\",\"vendor\":\"$2\",\"five_hour\":$3,\"seven_day\":$4,\"five_resets\":$((now + $5)),\"seven_resets\":$((now + 300000)),\"source\":\"demo\",\"age_s\":60}" >"$HOME/.local/state/holt/usage/$(echo "$1" | tr : _).json"; }
+  w claude:main claude 64 41 5400; w claude:b claude 22 18 9000; w claude:c claude 91 60 1800
+  w claude:d claude 8 12 16000; w codex:main codex 33 12 7000; w agy:main agy 12 5 20000
+  touch -t 209901010000 "$HOME/.local/state/holt/usage/"*.json   # keep the demo numbers "fresh"
+  mkdir -p "$D/shop" && cd "$D/shop" && git init -q && echo "# shop" >README.md && git add . && git commit -qm init
+  printf 'Add a checkout form.\nSTUB:slow\n' | holt task new "Checkout form validation" --brief-file - --owns 'src/checkout/**'
+  printf 'Fix the cart total.\nSTUB:done\n' | holt task new "Cart total rounds wrong" --brief-file -
+  printf 'Pick a date library.\nSTUB:blocked\n' | holt task new "Date picker" --brief-file -
+  printf 'Long remote job.\nSTUB:slow\n' | holt task new "E2E tests on the Air" --brief-file - --kind test
+  STUB_SLEEP=3600 holt spawn t01 --as b
+  holt spawn t02 --as codex:main
+  holt spawn t03 --as main
+  STUB_SLEEP=3600 holt spawn t04 --as d
+  holt wait t02 t03 --timeout 60 || true
+} >"$D/setup.log" 2>&1
+env_lines
+echo "# demo ready in $D (setup log: $D/setup.log). Stop its worker: holt cancel t01" >&2

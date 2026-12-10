@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Example holt cleanup hook: runs before holt removes a worker's worktree (holt clean, or
+# holt merge --clean). Undo what the setup hook created outside the worktree.
+set -euo pipefail
+# dropdb --if-exists "app_${HOLT_TASK}"
+# docker compose -p "app-${HOLT_TASK}" down -v
+exit 0

@@ -1,0 +1,16 @@
+# kind	vendor	model	effort	why
+lead	claude	opus	high	planning, briefing, merging
+plan	claude	opus	high	splitting work, settling interfaces
+architect	claude	claude-fable-5-2	high	hardest design calls; only with Fable weekly room
+implement	claude	sonnet	medium	a well-specified task with a done-test
+test	claude	sonnet	medium	writing tests (haiku for simple ones)
+refactor	claude	haiku	low	mechanical, repetitive edits
+search	claude	haiku	low	finding code, reading widely
+docs	claude	sonnet	low	documentation
+commit	claude	haiku	low	commit messages, changelogs
+review	claude	opus	high	correctness review of a diff
+adversarial	codex	-	high	second-vendor review of risky changes
+debug	claude	opus	high	hard bugs; then Fable or Codex if stuck
+ui	claude	sonnet	medium	UI work (or agy on Gemini Neon)
+browser	claude	opus	medium	computer use and browser tasks
+bulk	agy	-	medium	large mechanical jobs on Gemini quota

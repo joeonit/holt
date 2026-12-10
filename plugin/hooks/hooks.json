@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "command -v holt >/dev/null 2>&1 && holt hook session-start || true", "timeout": 15 }
+        ]
+      }
+    ]
+  }
+}

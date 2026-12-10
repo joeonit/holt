@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# holt: one lead agent, many subscriptions, several machines.
+#
+# The lead (you, or a Claude Code session using the holt:orchestrate skill) plans work as tasks on
+# a board, spawns each task as a headless worker on an account you choose, on the machine where
+# that account is signed in, waits, reviews, and merges the worker's branch.
+#
+#   Tasks       holt task new "Title" --brief-file F|- [--owns GLOBS] [--test CMD] [--kind K]
+#               holt task list | show T | brief T [--file F] | set T KEY VALUE | drop T
+#   Workers     holt spawn T --as ACCOUNT [--on MACHINE] [--model M] [--effort E] [--force]
+#               holt wait [T...] [--all] [--notify] [--timeout S]
+#               holt status [--all] [--json]       holt logs T [-f]      holt result T
+#               holt send T "message"              holt cancel T         holt attach T
+#               holt verify T     holt merge T [--skip-test] [--clean]    holt clean T|--merged [--discard]
+#   Accounts    holt accounts       holt account add|login|rm ACCOUNT [--on MACHINE]
+#               holt usage [ACCOUNT...] [--refresh]
+#   Machines    holt machines       holt machine add NAME SSH_HOST [--slots N] [--roles R] [--tmux S]
+#               holt machine install NAME
+#   Overview    holt dash [--json]     (everything at a glance; the menu-bar app reads --json)
+#   Setup       holt init     holt install [--no-plugin]     holt doctor     holt route [KIND]
+#   In workers  holt report done|blocked|question "text"
+#
+# Accounts are vendor:name (claude:main, claude:b, codex:main, agy:main); "b" means claude:b.
+# Docs: README.md and docs/ in the holt repo.
+set -uo pipefail
+HOLT_HOME=$(
+  f=$0
+  while [ -L "$f" ]; do d=$(cd -P "$(dirname "$f")" && pwd); f=$(readlink "$f"); [ "${f#/}" = "$f" ] && f="$d/$f"; done
+  cd -P "$(dirname "$f")/.." && pwd
+)
+. "$HOLT_HOME/lib/holt/core.sh"
+. "$HOLT_HOME/lib/holt/lead.sh"
+. "$HOLT_HOME/lib/holt/cmd_tasks.sh"
+. "$HOLT_HOME/lib/holt/cmd_admin.sh"
+. "$HOLT_HOME/lib/holt/cmd_dash.sh"
+
+command -v jq >/dev/null || holt_die "holt needs jq (brew install jq)"
+
+cmd=${1:-help}; [ $# -gt 0 ] && shift
+case $cmd in
+  task | tasks) cmd_task "$@" ;;
+  new) cmd_task new "$@" ;;
+  spawn) cmd_spawn "$@" ;;
+  wait) cmd_wait "$@" ;;
+  status | st | ls) cmd_status "$@" ;;
+  result | show) cmd_result "$@" ;;
+  logs | log) cmd_logs "$@" ;;
+  send) cmd_send "$@" ;;
+  verify | test) cmd_verify "$@" ;;
+  merge) cmd_merge "$@" ;;
+  clean) cmd_clean "$@" ;;
+  cancel) cmd_cancel "$@" ;;
+  attach) cmd_attach "$@" ;;
+  report) cmd_report "$@" ;;
+  accounts) cmd_accounts "$@" ;;
+  account) cmd_account "$@" ;;
+  usage) cmd_usage "$@" ;;
+  machines) cmd_machines "$@" ;;
+  machine) cmd_machine "$@" ;;
+  route) cmd_route "$@" ;;
+  dash | dashboard) cmd_dash "$@" ;;
+  init) cmd_init "$@" ;;
+  install) cmd_install "$@" ;;
+  doctor) cmd_doctor "$@" ;;
+  hook) cmd_hook "$@" ;;
+  version | --version | -V) echo "holt $HOLT_VERSION" ;;
+  help | -h | --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) holt_die "unknown command '$cmd' (holt help)" ;;
+esac

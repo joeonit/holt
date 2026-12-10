@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Stub `agy` for holt's tests.
+[ -n "${STUB_LOG:-}" ] && printf 'agy %s\n' "$*" >>"$STUB_LOG"
+case "$1" in
+  --version) echo "1.9.9"; exit 0 ;;
+  usage) echo '{"models":[{"name":"gemini-4-neon","used_percent":12.5}]}'; exit 0 ;;
+esac
+task=${HOLT_TASK:-t00}
+echo '{"type":"init","conversation_id":"conv-'"$task"'"}'
+echo "agy was here" >"agy-$task.txt"; git add "agy-$task.txt"; git commit -q -m "agy: $task"
+jq -cn --arg t "$task" '{type:"result",result:("REPORT " + $t + ": DONE")}'

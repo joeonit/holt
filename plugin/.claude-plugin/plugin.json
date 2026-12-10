@@ -1,0 +1,8 @@
+{
+  "name": "holt",
+  "version": "0.1.0",
+  "description": "Lead-and-workers orchestration across your own Claude, Codex and Antigravity accounts and machines. Needs the holt CLI on PATH (holt install).",
+  "author": { "name": "holt contributors" },
+  "homepage": "https://github.com/joeonit/holt",
+  "license": "MIT"
+}

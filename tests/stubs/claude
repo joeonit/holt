@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Stub `claude` for holt's tests: no network, no quota. Behaviour comes from markers in the
+# prompt: STUB:done (default), STUB:blocked, STUB:fail, STUB:slow, STUB:nocommit.
+[ -n "${STUB_LOG:-}" ] && printf 'claude %s\n' "$*" >>"$STUB_LOG"
+case "$1" in
+  --version) echo "9.9.9 (Claude Code)"; exit 0 ;;
+  auth) echo '{"loggedIn":true,"email":"stub-'"${CLAUDE_CONFIG_DIR##*/}"'@example.com","subscriptionType":"max","loginExpiresAt":"2027-01-01T00:00:00Z"}'; exit 0 ;;
+  plugin) exit 0 ;;
+esac
+resume=""; prev=""
+for a in "$@"; do [ "$prev" = --resume ] && resume=$a; prev=$a; done
+prompt=$(cat)
+task=$(printf '%s' "$prompt" | grep -Eo 'task t[0-9]+' | head -1 | awk '{print $2}')
+sid=${resume:-sess-$RANDOM$RANDOM}
+echo '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"stub"}'
+case $prompt in *STUB:slow*) [ -z "$resume" ] && sleep "${STUB_SLEEP:-4}" ;; esac
+mode=done
+case $prompt in *STUB:blocked*) [ -z "$resume" ] && mode=blocked ;; esac
+case $prompt in *STUB:fail*) mode=fail ;; esac
+case $prompt in *STUB:nocommit*) mode=nocommit ;; esac
+[ -n "${HOLT_TASK:-}" ] && task=$HOLT_TASK
+case $mode in
+  done)
+    echo "made by ${HOLT_ACCOUNT:-?} turn ${resume:+2}" >"stub-$task.txt"
+    git add "stub-$task.txt" && git commit -q -m "stub: $task" 
+    echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"git commit"}}]}}'
+    jq -cn --arg s "$sid" --arg t "$task" '{type:"result",subtype:"success",is_error:false,session_id:$s,total_cost_usd:0.0123,
+      result:("REPORT " + $t + ": DONE\nCommits: stub\nDone-test: test -f stub-" + $t + ".txt -> pass")}' ;;
+  blocked)
+    jq -cn --arg s "$sid" --arg t "$task" '{type:"result",subtype:"success",is_error:false,session_id:$s,total_cost_usd:0.002,
+      result:("REPORT " + $t + ": QUESTION\nQuestion for the lead: use tabs or spaces? Proposed: spaces")}' ;;
+  nocommit)
+    echo "dirty" >"dirty-$task.txt"
+    jq -cn --arg s "$sid" --arg t "$task" '{type:"result",subtype:"success",session_id:$s,result:("REPORT " + $t + ": DONE")}' ;;
+  fail)
+    echo "Error: something broke" >&2; exit 3 ;;
+esac

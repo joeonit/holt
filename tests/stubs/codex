@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Stub `codex` for holt's tests.
+[ -n "${STUB_LOG:-}" ] && printf 'codex %s\n' "$*" >>"$STUB_LOG"
+case "$1" in
+  --version) echo "codex-cli 9.9.9"; exit 0 ;;
+  login) exit 0 ;;
+esac
+[ "$1" = exec ] || exit 2
+shift; [ "${1:-}" = resume ] && resume=1
+prompt=$(cat)
+task=${HOLT_TASK:-t00}
+echo '{"type":"thread.started","thread_id":"thread-'"$task"'"}'
+echo "codex was here" >"codex-$task.txt"
+# Like the real sandbox: told not to commit, it doesn't (holt commits after the turn).
+case $prompt in *"Do NOT run git add"*) ;; *) git add "codex-$task.txt"; git commit -q -m "codex: $task" ;; esac
+echo '{"type":"item.completed","item":{"type":"command_execution","command":"git commit"}}'
+jq -cn --arg t "$task" '{type:"item.completed",item:{type:"agent_message",text:("REPORT " + $t + ": DONE\nDone-test: pass")}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":12000,"output_tokens":3000}}'
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/sessions/2026/12/10"
+echo '{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":33.0,"window_minutes":300,"resets_at":'$(($(date +%s) + 3600))'},"secondary":{"used_percent":12.0}}}}' \
+  >"${CODEX_HOME:-$HOME/.codex}/sessions/2026/12/10/rollout-x.jsonl"

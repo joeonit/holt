@@ -1,0 +1,26 @@
+name: test
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -qq && sudo apt-get install -y -qq jq; else brew install jq >/dev/null 2>&1 || true; fi
+      - name: Syntax
+        run: for f in bin/holt bin/holt-agent lib/holt/*.sh tests/test-holt tests/demo tests/stubs/*; do bash -n "$f"; done
+      - name: End-to-end tests
+        run: tests/test-holt
+      - name: End-to-end tests (macOS bash 3.2)
+        if: runner.os == 'macOS'
+        run: /bin/bash tests/test-holt
+      - name: Build HoltBar
+        if: runner.os == 'macOS'
+        run: macos/HoltBar/build.sh

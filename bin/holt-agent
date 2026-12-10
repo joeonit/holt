@@ -1,0 +1,438 @@
+#!/usr/bin/env bash
+# holt-agent: runs worker jobs on THIS machine. The lead's `holt` calls it directly (local
+# machine) or over SSH (other machines). Every job is a folder of plain files, so it survives
+# SSH drops and the lead can ask about it any time.
+#
+#   holt-agent start  --job ID --vendor V --account A --repo PATH --base REV --branch B
+#                     [--worktree DIR] [--model M] [--effort E] [--env K=V]... [--tmux SESSION]
+#                     [--repo-name NAME] [--task T] [--add-dir D]   (prompt on stdin)
+#   holt-agent prompt ID          (message on stdin; resumes the worker's conversation)
+#   holt-agent status ID|--all    one JSON line per job
+#   holt-agent result ID          the worker's last report
+#   holt-agent events ID [-n N]   the raw JSON stream
+#   holt-agent cancel ID          stop a running turn
+#   holt-agent exec ID -- CMD     run a command in the job's worktree (the done-test)
+#   holt-agent stop ID [--delete-branch]   cancel, run the cleanup hook, remove the worktree
+#   holt-agent usage ACCOUNT [--env K=V]...   that account's usage, as JSON
+#   holt-agent accounts           sign-in state of every account on this machine, as JSON
+#   holt-agent probe              this machine's health, as JSON
+#   holt-agent ensure-repo SLUG   make the bare mirror the lead pushes to; prints its path
+#   holt-agent version
+set -uo pipefail
+HOLT_HOME=$(
+  f=$0
+  while [ -L "$f" ]; do d=$(cd -P "$(dirname "$f")" && pwd); f=$(readlink "$f"); [ "${f#/}" = "$f" ] && f="$d/$f"; done
+  cd -P "$(dirname "$f")/.." && pwd
+)
+. "$HOLT_HOME/lib/holt/core.sh"
+. "$HOLT_HOME/lib/holt/drivers.sh"
+
+# Non-login SSH shells miss the usual tool folders.
+PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+export PATH
+
+JOBS="$HOLT_STATE_DIR/jobs"
+mkdir -p "$JOBS"
+
+jdir() { printf '%s/%s' "$JOBS" "$1"; }
+jget() { [ -r "$(jdir "$1")/$2" ] && cat "$(jdir "$1")/$2" || true; }
+jset() { printf '%s\n' "$3" >"$(jdir "$1")/$2.tmp" && mv "$(jdir "$1")/$2.tmp" "$(jdir "$1")/$2"; }
+need_job() { [ -d "$(jdir "$1")" ] || holt_die "no job '$1' on $(hostname -s)"; }
+
+alive() { # job -> 0 if its CLI process runs
+  local pid; pid=$(jget "$1" pid)
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+apply_env() { # job: export/unset the account's environment lines
+  local line k v
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case $line in
+      -*) unset "${line#-}" ;;
+      *=*) k=${line%%=*}; v=$(holt_expand "${line#*=}"); export "$k=$v" ;;
+    esac
+  done <"$(jdir "$1")/env"
+}
+
+run_hook() { # job hook-name
+  local d wt name f
+  d=$(jdir "$1"); wt=$(jget "$1" worktree); name=$(jget "$1" repo_name)
+  for f in "$HOLT_CONFIG_DIR/repos/$name/$2" "$wt/.holt/hooks/$2"; do
+    [ -x "$f" ] || continue
+    echo "  $2 hook: $f"
+    (cd "$wt" && HOLT_REPO=$(jget "$1" repo) HOLT_WORKTREE=$wt HOLT_TASK=$(jget "$1" task) \
+      HOLT_BRANCH=$(jget "$1" branch) HOLT_ACCOUNT=$(jget "$1" account) "$f") >>"$d/hooks.log" 2>&1
+    return $?
+  done
+  return 0
+}
+
+# ---------- start ----------
+cmd_start() {
+  local job="" vendor="" account="" repo="" base="" branch="" wt="" model="" effort="" tmuxs="" name="" task="" title=""
+  local envs=() adds=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --job) job=$2; shift ;; --vendor) vendor=$2; shift ;; --account) account=$2; shift ;;
+      --repo) repo=$2; shift ;; --base) base=$2; shift ;; --branch) branch=$2; shift ;;
+      --worktree) wt=$2; shift ;; --model) model=$2; shift ;; --effort) effort=$2; shift ;;
+      --env) envs+=("$2"); shift ;; --tmux) tmuxs=$2; shift ;; --repo-name) name=$2; shift ;;
+      --task) task=$2; shift ;; --add-dir) adds+=("$2"); shift ;; --title) title=$2; shift ;;
+      *) holt_die "start: unknown option $1" ;;
+    esac
+    shift
+  done
+  [ -n "$job" ] && [ -n "$vendor" ] && [ -n "$repo" ] && [ -n "$branch" ] || holt_die "start: --job, --vendor, --repo and --branch are required"
+  repo=$(holt_expand "$repo")
+  driver_known "$vendor" || holt_die "unknown vendor '$vendor' (claude, codex, agy)"
+  local d; d=$(jdir "$job")
+  if [ -d "$d" ] && alive "$job"; then holt_die "job $job is already running"; fi
+  mkdir -p "$d"
+  : "${name:=$(basename "${repo%.git}")}"
+  : "${wt:=$HOLT_WORKTREE_ROOT/$job}"
+  wt=$(holt_expand "$wt")
+
+  # The worktree, on a fresh branch from the base. An existing worktree is reused (re-spawn).
+  if [ ! -d "$wt" ]; then
+    mkdir -p "$(dirname "$wt")"
+    if git -C "$repo" show-ref --verify --quiet "refs/heads/$branch"; then
+      git -C "$repo" worktree add -q "$wt" "$branch" || holt_die "git worktree add failed"
+    else
+      git -C "$repo" worktree add -q -b "$branch" "$wt" "${base:-HEAD}" || holt_die "git worktree add failed"
+    fi
+  fi
+
+  jset "$job" vendor "$vendor"; jset "$job" account "$account"; jset "$job" repo "$repo"
+  jset "$job" repo_name "$name"; jset "$job" task "$task"; jset "$job" title "$title"; jset "$job" branch "$branch"
+  jset "$job" worktree "$wt"; jset "$job" model "$model"; jset "$job" effort "$effort"
+  jset "$job" base "$(git -C "$wt" rev-parse HEAD)"; jset "$job" started "$(holt_now)"
+  jset "$job" turns 0; jset "$job" tmux "$tmuxs"
+  printf '%s\n' ${envs[@]+"${envs[@]}"} >"$d/env"
+  { printf '%s\n' "$(holt_common_dir "$wt")"; printf '%s\n' ${adds[@]+"${adds[@]}"}; } | awk 'NF' >"$d/add_dirs"
+  cat >"$d/prompt.md"
+  rm -f "$d/session_id" "$d/exit" "$d/report.md" "$d/state"
+  : >"$d/events.jsonl"
+
+  if ! run_hook "$job" setup; then
+    echo "  ! setup hook failed (see $d/hooks.log); starting anyway" >&2
+  fi
+  launch "$job" first
+  echo "$job"
+}
+
+launch() { # job first|resume : run `_run` detached, inside tmux if asked (keychain access on macOS)
+  local job=$1 how=$2 d s cmd
+  d=$(jdir "$job"); s=$(jget "$job" tmux)
+  jset "$job" state working
+  cmd="$(holt_qargs "$HOLT_HOME/bin/holt-agent" _run "$job" "$how")"
+  if [ -n "$s" ] && [ "$s" != - ] && command -v tmux >/dev/null && tmux has-session -t "=$s" 2>/dev/null; then
+    tmux new-window -d -t "=$s:" -n "holt-$job" "$cmd" || holt_die "tmux new-window failed"
+  else
+    nohup "$HOLT_HOME/bin/holt-agent" _run "$job" "$how" </dev/null >>"$d/run.log" 2>&1 &
+  fi
+  # Give the runner a moment to write its pid, so an immediate status is accurate.
+  local i=0
+  while [ $i -lt 20 ] && [ ! -s "$d/pid" ] && [ ! -e "$d/exit" ]; do sleep 0.1; i=$((i + 1)); done
+}
+
+# ---------- the runner (one per turn) ----------
+# Commit what a sandboxed worker left in its worktree, with its report as the message.
+autocommit() {
+  local job=$1 d=$2 wt=$3 start_line=$4 msg
+  [ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ] || return 0
+  msg=$(tail -n +"$start_line" "$d/events.jsonl" | driver_final_text | head -40)
+  git -C "$wt" add -A &&
+    git -C "$wt" commit -q -m "$(jget "$job" task): $(jget "$job" title)" \
+      -m "Committed by holt for $(jget "$job" account) (turn $(jget "$job" turns))." -m "$msg" &&
+    echo "$(holt_now) autocommit $(git -C "$wt" rev-parse --short HEAD)" >>"$d/run.log"
+}
+
+cmd__run() {
+  local job=$1 how=$2 d vendor wt sid start_line rc text state
+  d=$(jdir "$job")
+  vendor=$(jget "$job" vendor); wt=$(jget "$job" worktree)
+  cd "$wt" || { echo 1 >"$d/exit"; jset "$job" state failed; exit 1; }
+  apply_env "$job"
+  export HOLT_JOB_DIR="$d" HOLT_TASK=$(jget "$job" task) HOLT_ROLE=worker HOLT_ACCOUNT=$(jget "$job" account)
+  rm -f "$d/exit" "$d/pid" "$d/report.md" "$d/report.worker"
+  jset "$job" turns $(($(jget "$job" turns) + 1))
+  jset "$job" turn_started "$(holt_now)"
+  start_line=$(($(wc -l <"$d/events.jsonl") + 1))
+  jset "$job" turn_line "$start_line"
+  sid=$(jget "$job" session_id)
+
+  local -a cmd
+  driver_cmd "$vendor" "$how" "$sid" "$d" # sets cmd=( ... ) and DRIVER_STDIN
+  "${cmd[@]}" <"$DRIVER_STDIN" >>"$d/events.jsonl" 2>>"$d/stderr.log" &
+  echo $! >"$d/pid"
+  wait $!; rc=$?
+  echo "$rc" >"$d/exit"
+  rm -f "$d/pid"
+  jset "$job" finished "$(holt_now)"
+
+  [ -n "$sid" ] || { sid=$(driver_session_id "$d/events.jsonl"); [ -n "$sid" ] && jset "$job" session_id "$sid"; }
+  driver_self_commits "$vendor" || autocommit "$job" "$d" "$wt" "$start_line"
+  if [ -s "$d/report.worker" ]; then
+    text=$(cat "$d/report.worker"); rm -f "$d/report.worker"   # the worker ran `holt report`
+  else
+    text=$(tail -n +"$start_line" "$d/events.jsonl" | driver_final_text)
+  fi
+  if [ -z "$text" ]; then text=$(tail -n +"$start_line" "$d/events.jsonl" | driver_errors); fi
+  if [ -z "$text" ]; then text=$(tail -n 20 "$d/stderr.log" 2>/dev/null); fi
+  printf '%s\n' "$text" >"$d/report.md"
+  { printf '\n## Turn %s (%s, exit %s)\n\n' "$(jget "$job" turns)" "$(holt_now)" "$rc"; printf '%s\n' "$text"; } >>"$d/transcript.md"
+  tail -n +"$start_line" "$d/events.jsonl" | driver_cost >"$d/cost.tmp" 2>/dev/null && mv "$d/cost.tmp" "$d/cost" || rm -f "$d/cost.tmp"
+
+  state=$(report_state "$rc" "$text" "$(tail -n 30 "$d/stderr.log" 2>/dev/null)")
+  [ "$(jget "$job" state)" = canceled ] && state=canceled
+  jset "$job" state "$state"
+}
+
+# A report's first status word decides the state. Rate limits get their own state.
+report_state() { # rc text stderr
+  local rc=$1 all="$2
+$3"
+  if printf '%s' "$all" | grep -Eiq "(hit your|usage|rate|5-hour|weekly) limit|limit reached|rate_limit|quota (exceeded|exhausted)|resource_exhausted|429"; then
+    if ! printf '%s' "$2" | grep -Eq '(^|[^A-Z])DONE([^A-Z]|$)'; then echo limited; return; fi
+  fi
+  local w
+  w=$(printf '%s\n' "$2" | grep -Eo '(^|[^A-Z])(DONE|BLOCKED|QUESTION|PARTIAL)([^A-Z]|$)' | head -1 | tr -cd 'A-Z')
+  case $w in
+    DONE) echo completed ;;
+    BLOCKED | QUESTION | PARTIAL) echo input-required ;;
+    *) if [ "$rc" = 0 ]; then echo completed; else echo failed; fi ;;
+  esac
+}
+
+# ---------- prompt (resume) ----------
+cmd_prompt() {
+  local job=$1 d sid
+  need_job "$job"; d=$(jdir "$job")
+  alive "$job" && holt_die "job $job is still working; wait for it first"
+  sid=$(jget "$job" session_id)
+  [ -n "$sid" ] || holt_die "job $job has no conversation id to resume"
+  cat >"$d/prompt.md"
+  launch "$job" resume
+  echo "$job"
+}
+
+# ---------- status ----------
+# One line on what a worker did last: its latest tool call or message (any vendor's stream-json).
+activity() {
+  [ -s "$1" ] || return 0
+  tail -n 40 "$1" 2>/dev/null | jq -Rr 'fromjson? // empty
+    | ( (.message.content? // [])[]? | select(type == "object")
+        | if .type == "tool_use" then "\(.name): \(.input.command // .input.file_path // .input.pattern // .input.description // .input.url // "" | tostring)"
+          elif .type == "text" then .text else empty end ),
+      ( .item? // empty | select(type == "object")
+        | if .type == "command_execution" then "shell: \(.command)"
+          elif .type == "agent_message" then .text
+          elif .type == "file_change" then "edit: \(.changes? // [] | map(.path) | join(", "))" else empty end ),
+      ( select(.type == "result") | "finished: " + ((.result // "") | tostring | split("\n")[0]) )' 2>/dev/null |
+    awk 'NF { l = $0 } END { gsub(/[\t\r]/, " ", l); print substr(l, 1, 140) }'
+}
+
+# Everything the dashboard needs from this machine, in one JSON object (one ssh round trip).
+cmd_dash() {
+  local jobs accts
+  jobs=$(for d in "$JOBS"/*/; do [ -d "$d" ] && status_json "$(basename "$d")"; done | jq -s -c '.')
+  accts=$(cmd_accounts 2>/dev/null | jq -s -c '.' 2>/dev/null)
+  jq -cn --argjson probe "$(cmd_probe)" --argjson jobs "${jobs:-[]}" --argjson accounts "${accts:-[]}" \
+    '{probe:$probe, jobs:$jobs, accounts:$accounts}'
+}
+
+status_json() {
+  local job=$1 d wt st head="" dirty=0 ahead=0 last=0 base
+  d=$(jdir "$job"); wt=$(jget "$job" worktree); st=$(jget "$job" state)
+  if [ "$st" = working ] && ! alive "$job"; then
+    # Runner gone without an exit file: reboot, kill -9, or still starting.
+    if [ ! -e "$d/exit" ] && [ ! -s "$d/pid" ]; then
+      local age=$(($(holt_epoch) - $(holt_mtime "$d/state" || holt_epoch)))
+      [ "$age" -gt 30 ] && st=lost
+    fi
+  fi
+  if [ -d "$wt" ]; then
+    head=$(git -C "$wt" rev-parse --short HEAD 2>/dev/null)
+    dirty=$(git -C "$wt" status --porcelain 2>/dev/null | awk 'END { print NR }')
+    base=$(jget "$job" base)
+    [ -n "$base" ] && ahead=$(git -C "$wt" rev-list --count "$base..HEAD" 2>/dev/null || echo 0)
+  fi
+  [ -s "$d/events.jsonl" ] && last=$(holt_mtime "$d/events.jsonl" || echo 0)
+  local act; act=$(activity "$d/events.jsonl")
+  jq -cn --arg job "$job" --arg state "${st:-unknown}" --arg vendor "$(jget "$job" vendor)" \
+    --arg account "$(jget "$job" account)" --arg task "$(jget "$job" task)" --arg branch "$(jget "$job" branch)" \
+    --arg worktree "$wt" --arg head "$head" --argjson dirty "${dirty:-0}" --argjson ahead "${ahead:-0}" \
+    --arg session "$(jget "$job" session_id)" --argjson turns "$(jget "$job" turns | awk '{print $1+0}')" \
+    --arg started "$(jget "$job" started)" --arg finished "$(jget "$job" finished)" \
+    --argjson last_event "${last:-0}" --arg cost "$(jget "$job" cost)" --arg exit "$(jget "$job" exit)" \
+    --arg model "$(jget "$job" model)" --arg effort "$(jget "$job" effort)" --arg host "$(hostname -s)" \
+    --arg repo_name "$(jget "$job" repo_name)" --arg title "$(jget "$job" title)" --arg activity "$act" \
+    '{job:$job, state:$state, vendor:$vendor, account:$account, task:$task, branch:$branch, worktree:$worktree,
+      head:$head, dirty:$dirty, ahead:$ahead, session:$session, turns:$turns, started:$started,
+      finished:$finished, last_event:$last_event, cost:$cost, exit:$exit, model:$model, effort:$effort, host:$host,
+      repo_name:$repo_name, title:$title, activity:$activity}'
+}
+
+cmd_status() {
+  if [ "${1:-}" = --all ]; then
+    local d
+    for d in "$JOBS"/*/; do [ -d "$d" ] && status_json "$(basename "$d")"; done
+  else
+    need_job "$1"; status_json "$1"
+  fi
+}
+
+cmd_result() { need_job "$1"; cat "$(jdir "$1")/report.md" 2>/dev/null; }
+
+cmd_events() {
+  need_job "$1"; local n=${3:-200}
+  tail -n "$n" "$(jdir "$1")/events.jsonl"
+}
+
+# pid -> the pid and all its descendants (children first), from one ps snapshot.
+descendants() {
+  ps -A -o pid= -o ppid= 2>/dev/null | awk -v root="$1" '
+    { kids[$2] = kids[$2] " " $1 }
+    function walk(p,   n, a, i) { n = split(kids[p], a, " "); for (i = 1; i <= n; i++) { walk(a[i]); print a[i] } }
+    END { walk(root); print root }'
+}
+
+cmd_cancel() {
+  need_job "$1"
+  local pid tree p; pid=$(jget "$1" pid)
+  jset "$1" state canceled
+  [ -n "$pid" ] || { echo "not running"; return 0; }
+  # The CLI's own children too (shell commands, MCP servers, test runners), not just the CLI.
+  tree=$(descendants "$pid")
+  for p in $tree; do kill -TERM "$p" 2>/dev/null; done
+  local i=0
+  while [ $i -lt 50 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.2; i=$((i + 1)); done
+  for p in $tree; do kill -0 "$p" 2>/dev/null && kill -KILL "$p" 2>/dev/null; done
+  echo canceled
+}
+
+cmd_exec() { # job -- cmd...
+  local job=$1; shift; [ "${1:-}" = -- ] && shift
+  need_job "$job"
+  local wt; wt=$(jget "$job" worktree)
+  cd "$wt" || holt_die "worktree $wt is gone"
+  apply_env "$job"
+  bash -c "$*"
+}
+
+cmd_stop() {
+  local job=$1 delbr=0
+  [ "${2:-}" = --delete-branch ] && delbr=1
+  [ -d "$(jdir "$job")" ] || { echo "no job $job (nothing to stop)"; return 0; }
+  alive "$job" && cmd_cancel "$job" >/dev/null
+  local wt repo br
+  wt=$(jget "$job" worktree); repo=$(jget "$job" repo); br=$(jget "$job" branch)
+  if [ -d "$wt" ]; then
+    run_hook "$job" cleanup || echo "  ! cleanup hook failed; removing the worktree anyway" >&2
+    git -C "$repo" worktree remove --force "$wt" 2>/dev/null || rm -rf "$wt"
+  fi
+  git -C "$repo" worktree prune 2>/dev/null
+  if [ "$delbr" = 1 ] && [ -n "$br" ]; then git -C "$repo" branch -D "$br" >/dev/null 2>&1 || true; fi
+  local s; s=$(jget "$job" tmux)
+  [ -n "$s" ] && [ "$s" != - ] && tmux kill-window -t "=$s:holt-$job" 2>/dev/null
+  mkdir -p "$HOLT_STATE_DIR/archive"
+  rm -rf "$HOLT_STATE_DIR/archive/$job"
+  mv "$(jdir "$job")" "$HOLT_STATE_DIR/archive/$job"
+  echo "stopped $job"
+}
+
+# ---------- usage ----------
+cmd_usage() {
+  local acct=$1; shift
+  local envs=() e
+  while [ $# -gt 0 ]; do case $1 in --env) envs+=("$2"); shift ;; esac; shift; done
+  for e in ${envs[@]+"${envs[@]}"}; do
+    case $e in -*) unset "${e#-}" ;; *=*) export "${e%%=*}=$(holt_expand "${e#*=}")" ;; esac
+  done
+  driver_usage "$(holt_vendor "$acct")" "$acct"
+}
+
+# ---------- accounts on this machine ----------
+cmd_accounts() {
+  local d p st
+  if command -v claude >/dev/null; then
+    for d in "$HOME/.claude" "$HOME"/.claude-*; do
+      [ -d "$d" ] || continue
+      case $d in "$HOME/.claude") p=main; st=$(env -u CLAUDE_CONFIG_DIR claude auth status --json 2>/dev/null) ;;
+        *) p=${d##*/.claude-}; st=$(CLAUDE_CONFIG_DIR=$d claude auth status --json 2>/dev/null) ;; esac
+      jq -cn --arg a "claude:$p" --argjson s "${st:-null}" \
+        '{account:$a, signed_in:($s.loggedIn // false), plan:($s.subscriptionType // $s.authMethod // null), email:($s.email // null), ends:($s.loginExpiresAt // null)}' 2>/dev/null ||
+        jq -cn --arg a "claude:$p" '{account:$a, signed_in:false}'
+    done
+  fi
+  if command -v codex >/dev/null; then
+    for d in "$HOME/.codex" "$HOME"/.codex-*; do
+      [ -d "$d" ] || continue
+      case $d in "$HOME/.codex") p=main ;; *) p=${d##*/.codex-} ;; esac
+      if CODEX_HOME=$d codex login status >/dev/null 2>&1; then st=true; else st=false; fi
+      jq -cn --arg a "codex:$p" --argjson s "$st" '{account:$a, signed_in:$s}'
+    done
+  fi
+  if command -v agy >/dev/null; then
+    if agy usage --json >/dev/null 2>&1; then st=true; else st=false; fi
+    jq -cn --argjson s "$st" '{account:"agy:(this machine)", signed_in:$s}'
+  fi
+}
+
+# ---------- probe ----------
+cmd_probe() {
+  local os mem_total mem_free load ncpu running=0 d power="" v_claude v_codex v_agy
+  os=$(uname -s)
+  if [ "$os" = Darwin ]; then
+    mem_total=$(($(sysctl -n hw.memsize) / 1048576))
+    local ps; ps=$(vm_stat | awk '/page size of/ { print $8 }')
+    mem_free=$(vm_stat | awk -v ps="${ps:-16384}" '/Pages free|Pages inactive|Pages speculative|Pages purgeable/ { gsub(/\./, "", $NF); s += $NF } END { printf "%d", s * ps / 1048576 }')
+    ncpu=$(sysctl -n hw.ncpu); load=$(sysctl -n vm.loadavg | awk '{print $2}')
+    power=$(pmset -g batt 2>/dev/null | awk -F"'" 'NR == 1 { print $2 }')
+    local pct; pct=$(pmset -g batt 2>/dev/null | grep -Eo '[0-9]+%' | head -1)
+    [ -n "$pct" ] && power="$power $pct"
+  else
+    mem_total=$(awk '/MemTotal/ { print int($2 / 1024) }' /proc/meminfo)
+    mem_free=$(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
+    ncpu=$(nproc 2>/dev/null || echo 1); load=$(awk '{print $1}' /proc/loadavg)
+  fi
+  for d in "$JOBS"/*/; do [ -d "$d" ] || continue; alive "$(basename "$d")" && running=$((running + 1)); done
+  v_claude=$(claude --version 2>/dev/null | awk '{print $1}')
+  v_codex=$(codex --version 2>/dev/null | awk '{print $NF}')
+  v_agy=$(agy --version 2>/dev/null | head -1)
+  jq -cn --arg host "$(hostname -s)" --arg os "$os" --argjson mem_total "${mem_total:-0}" --argjson mem_free "${mem_free:-0}" \
+    --argjson ncpu "${ncpu:-1}" --arg load "$load" --argjson running "$running" --arg power "$power" \
+    --arg claude "$v_claude" --arg codex "$v_codex" --arg agy "$v_agy" --arg holt "$HOLT_VERSION" \
+    '{host:$host, os:$os, mem_total_mb:$mem_total, mem_free_mb:$mem_free, cpus:$ncpu, load:$load, running_jobs:$running,
+      power:$power, holt:$holt, claude:$claude, codex:$codex, agy:$agy}'
+}
+
+cmd_ensure_repo() {
+  local p="$HOLT_MIRROR_ROOT/$1.git"
+  [ -d "$p" ] || { mkdir -p "$(dirname "$p")" && git init -q --bare "$p"; }
+  # Let the lead push to any branch and let worktrees hang off the bare mirror.
+  git -C "$p" config receive.denyCurrentBranch ignore
+  (cd "$p" && pwd -P)
+}
+
+cmd=${1:-}; [ $# -gt 0 ] && shift
+case $cmd in
+  start) cmd_start "$@" ;;
+  _run) cmd__run "$@" ;;
+  prompt) cmd_prompt "$@" ;;
+  status) cmd_status "$@" ;;
+  result) cmd_result "$@" ;;
+  events) cmd_events "$@" ;;
+  cancel) cmd_cancel "$@" ;;
+  exec) cmd_exec "$@" ;;
+  stop) cmd_stop "$@" ;;
+  usage) cmd_usage "$@" ;;
+  accounts) cmd_accounts ;;
+  probe) cmd_probe ;;
+  dash) cmd_dash ;;
+  ensure-repo) cmd_ensure_repo "$@" ;;
+  version) echo "holt-agent $HOLT_VERSION" ;;
+  "" | -h | --help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) holt_die "holt-agent: unknown command '$cmd'" ;;
+esac

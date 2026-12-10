@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Stub ssh for holt's tests: "host" is a folder under $FAKE_REMOTES; the command runs there as if
+# it were another machine (its own HOME, none of the lead's holt variables).
+host=$1; shift
+rhome="$FAKE_REMOTES/$host"; mkdir -p "$rhome"
+exec env -i HOME="$rhome" PATH="$STUB_DIR:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin" STUB_LOG="${STUB_LOG:-}" STUB_SLEEP="${STUB_SLEEP:-4}" \
+  GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t TMUX_TMPDIR="$rhome" \
+  bash -c "$*"

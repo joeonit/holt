@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# End-to-end tests for holt, with stub claude/codex/agy/ssh: no network, no quota, no real
+# accounts. Everything happens in a throwaway HOME; your ~/.claude, ~/.config and repos are never
+# touched. Run:  tests/test-holt        (bash 3.2 on macOS, or any newer bash)
+set -u
+here=$(cd -P "$(dirname "$0")" && pwd)
+root=$(cd "$here/.." && pwd)
+T=$(mktemp -d "${TMPDIR:-/tmp}/holt-test.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+
+export HOME="$T/home" STUB_DIR="$here/stubs" STUB_LOG="$T/stub.log" FAKE_REMOTES="$T/remotes"
+mkdir -p "$HOME" "$FAKE_REMOTES"
+unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME HOLT_CONFIG_DIR HOLT_STATE_DIR HOLT_WORKTREE_ROOT HOLT_MIRROR_ROOT
+unset CLAUDE_CONFIG_DIR CODEX_HOME ANTHROPIC_API_KEY TMUX TMUX_PANE
+export PATH="$STUB_DIR:$root/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t NO_COLOR=1
+export HOLT_SSH="$STUB_DIR/fake-ssh" HOLT_FAKE_REMOTES=1
+git config --global init.defaultBranch main 2>/dev/null
+
+pass=0 fail=0
+ok() { pass=$((pass + 1)); printf '  ok   %s\n' "$*"; }
+no() { fail=$((fail + 1)); printf '  FAIL %s\n' "$*"; }
+check() { local what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else no "$what"; fi; }
+has() { printf '%s' "$1" | grep -F -- "$2" >/dev/null; }
+field() { awk -v k="$2" 'NR==1{next} /^---$/{exit} { i = index($0, ":"); if (substr($0, 1, i - 1) == k) { v = substr($0, i + 1); sub(/^ /, "", v); print v; exit } }' "$1"; }
+
+proj="$HOME/proj"
+mkdir -p "$proj" && cd "$proj" && git init -q && echo hi >README && git add README && git commit -q -m init
+board=$(git rev-parse --path-format=absolute --git-common-dir)/holt/tasks
+
+echo "== setup"
+out=$(holt init 2>&1); check "init writes the registries" test -s "$HOME/.config/holt/accounts"
+has "$(cat "$HOME/.config/holt/accounts")" "claude:main" && ok "init finds claude:main" || no "init finds claude:main"
+printf 'wait_interval = 1\n' >>"$HOME/.config/holt/config"
+mkdir -p "$HOME/.claude/skills" && echo '{}' >"$HOME/.claude/settings.json"
+out=$(holt account add claude:b --no-login 2>&1)
+check "account add makes ~/.claude-b" test -d "$HOME/.claude-b"
+check "~/.claude-b shares settings.json" test -L "$HOME/.claude-b/settings.json"
+check "~/.claude-b shares sessions/ for /peers" test -L "$HOME/.claude-b/sessions"
+out=$(holt account add codex:main --no-login 2>&1)
+out=$(holt accounts 2>&1); has "$out" "claude:b" && ok "accounts lists claude:b" || no "accounts lists claude:b: $out"
+
+echo "== a task, start to merge"
+printf 'Add the stub file.\nSTUB:done\n' | holt task new "Add stub file" --brief-file - --owns 'stub-*' --test 'test -f stub-t01.txt' >/dev/null
+check "task t01 on the board" test -f "$board/t01.md"
+out=$(holt spawn t01 --as b 2>&1); has "$out" "t01 working" && ok "spawn t01" || no "spawn t01: $out"
+has "$(field "$board/t01.md" model)" sonnet && ok "implement routes to sonnet" || no "model: $(field "$board/t01.md" model)"
+out=$(holt wait t01 --timeout 60 2>&1); has "$out" "review" && ok "wait returns review" || no "wait: $out"
+out=$(holt result t01 2>&1); has "$out" "REPORT t01: DONE" && ok "result shows the report" || no "result: $out"
+has "$out" "stub: t01" && ok "result shows the commit" || no "result commits: $out"
+out=$(holt verify t01 2>&1); has "$out" pass && ok "verify passes" || no "verify: $out"
+out=$(holt merge t01 2>&1); has "$out" merged && ok "merge" || no "merge: $out"
+check "merged file is in the lead's checkout" test -f "$proj/stub-t01.txt"
+wt=$(field "$board/t01.md" worktree)
+out=$(holt clean t01 2>&1); check "clean removes the worktree" test ! -d "$wt"
+check "clean deletes the branch" bash -c "! git -C '$proj' show-ref --verify --quiet refs/heads/$(field "$board/t01.md" branch)"
+[ "$(field "$board/t01.md" status)" = merged ] && ok "t01 stays merged" || no "t01 status $(field "$board/t01.md" status)"
+
+echo "== a worker asks a question, the lead answers"
+printf 'Ask first.\nSTUB:blocked\n' | holt task new "Needs a decision" --brief-file - --test 'test -f stub-t02.txt' >/dev/null
+holt spawn t02 --as b >/dev/null 2>&1
+out=$(holt wait t02 --timeout 60 2>&1); has "$out" "input-required" && ok "QUESTION -> input-required" || no "wait t02: $out"
+out=$(holt send t02 "spaces, go ahead" 2>&1); has "$out" "working again" && ok "send resumes" || no "send: $out"
+out=$(holt wait t02 --timeout 60 2>&1); has "$out" review && ok "second turn ends in review" || no "wait t02 again: $out"
+grep -e "--resume sess-" "$STUB_LOG" >/dev/null && ok "resume uses the worker's session id" || no "no --resume in stub log: $(grep -c . "$STUB_LOG") lines"
+out=$(holt merge t02 --clean 2>&1); has "$out" merged && ok "merge --clean" || no "merge t02: $out"
+
+echo "== a dirty worker can't be merged; clean keeps unmerged work"
+printf 'STUB:nocommit\n' | holt task new "Leaves a mess" --brief-file - >/dev/null
+holt spawn t03 --as b >/dev/null 2>&1; holt wait t03 --timeout 60 >/dev/null 2>&1
+out=$(holt merge t03 2>&1); has "$out" "uncommitted" && ok "merge refuses uncommitted work" || no "merge t03: $out"
+out=$(holt clean t03 2>&1); has "$out" "kept" && ok "clean keeps unmerged work" || no "clean t03: $out"
+out=$(holt clean t03 --discard --yes 2>&1); has "$out" "cleaned t03" && ok "clean --discard" || no "clean --discard: $out"
+
+echo "== codex as a worker"
+printf 'Do it with codex.\n' | holt task new "Codex task" --brief-file - --test 'test -f codex-t04.txt' >/dev/null
+out=$(holt spawn t04 --as codex:main 2>&1); has "$out" "t04 working" && ok "spawn on codex" || no "spawn codex: $out"
+out=$(holt wait t04 --timeout 60 2>&1); has "$out" review && ok "codex worker reaches review" || no "wait t04: $out"
+has "$(field "$board/t04.md" cost)" "tok" && ok "codex token count recorded" || no "cost: $(field "$board/t04.md" cost)"
+jobs="$HOME/.local/state/holt/jobs"
+grep -l "Do NOT run git add" "$jobs"/*t04*/prompt.md >/dev/null 2>&1 && ok "codex worker is told holt commits for it" || no "codex prompt lacks the no-commit rule"
+p02=$(find "$HOME/.local/state/holt" -path '*t01*' -name prompt.md 2>/dev/null | head -1)
+grep "Commit your work on this branch" "$p02" >/dev/null 2>&1 && ok "claude worker is told to commit" || no "claude prompt lacks the commit rule (${p02:-no prompt.md found}): $(find "$HOME/.local/state/holt" -maxdepth 2 | head)"
+out=$(holt result t04 2>&1); has "$out" "t04: Codex task" && ok "holt commits for the sandboxed codex worker" || no "autocommit: $out // run.log: $(cat "$jobs"/*t04*/run.log 2>&1) // status: $(git -C "$(cat "$jobs"/*t04*/worktree)" status --short 2>&1)"
+out=$(holt merge t04 --clean 2>&1); has "$out" merged && ok "merge codex work" || no "merge t04: $out"
+out=$(holt usage codex:main --refresh 2>&1); has "$out" "33%" && ok "codex usage from its session log" || no "usage codex: $out"
+
+echo "== limits"
+mkdir -p "$HOME/.local/state/holt/usage"
+echo '{"account":"claude:b","five_hour":95,"seven_day":10,"source":"test"}' >"$HOME/.local/state/holt/usage/claude_b.json"
+printf 'STUB:done\n' | holt task new "Over the limit" --brief-file - --kind review >/dev/null
+out=$(holt spawn t05 --as b 2>&1); has "$out" "nearly at its limit" && ok "spawn refused at 95% 5h" || no "limit: $out"
+echo '{"account":"claude:b","five_hour":80,"seven_day":10,"source":"test"}' >"$HOME/.local/state/holt/usage/claude_b.json"
+out=$(holt spawn t05 --as b 2>&1); has "$out" "-> sonnet" && ok "80% 5h downgrades opus to sonnet" || no "downgrade: $out"
+holt wait t05 --timeout 60 >/dev/null 2>&1; holt merge t05 --clean >/dev/null 2>&1
+rm -f "$HOME/.local/state/holt/usage/claude_b.json"
+
+echo "== another machine (fake ssh)"
+out=$(holt machine add air air --slots 2 --roles browser,agy 2>&1)
+out=$(holt machine install air 2>&1); has "$out" "holt-agent" && ok "machine install" || no "install: $out"
+check "holt-agent installed on the remote" test -x "$FAKE_REMOTES/air/.local/bin/holt-agent"
+out=$(holt account add claude:c --on air --no-login 2>&1)
+out=$(holt machines 2>&1); has "$out" "air" && ok "machines probes air" || no "machines: $out"
+printf 'Remote work.\nSTUB:done\n' | holt task new "Remote task" --brief-file - --test 'test -f stub-t06.txt' >/dev/null
+out=$(holt spawn t06 --as c 2>&1); has "$out" "@ air" && ok "spawn goes to the account's machine" || no "spawn remote: $out"
+check "the worktree is on the remote" bash -c "ls -d '$FAKE_REMOTES'/air/.worktrees/*/t06"
+out=$(holt wait t06 --timeout 60 2>&1); has "$out" review && ok "remote worker reaches review" || no "wait t06: $out"
+check "the branch was fetched to the lead" git -C "$proj" show-ref --verify --quiet "refs/heads/$(field "$board/t06.md" branch)"
+out=$(holt merge t06 --clean 2>&1); has "$out" merged && ok "merge remote work" || no "merge t06: $out"
+check "remote worktree removed" bash -c "! ls -d '$FAKE_REMOTES'/air/.worktrees/*/t06 2>/dev/null"
+
+echo "== agy and cancel"
+holt account add agy:main --on air --no-login >/dev/null 2>&1
+printf 'agy work\n' | holt task new "Agy task" --brief-file - --kind bulk >/dev/null
+out=$(holt spawn t07 --as agy:main 2>&1); has "$out" "t07 working" && ok "spawn on agy" || no "spawn agy: $out"
+out=$(holt wait t07 --timeout 60 2>&1); has "$out" review && ok "agy worker reaches review" || no "wait t07: $out"
+holt merge t07 --clean >/dev/null 2>&1
+printf 'STUB:slow\n' | holt task new "Slow" --brief-file - >/dev/null
+STUB_SLEEP=30 holt spawn t08 --as b >/dev/null 2>&1
+sleep 1; out=$(holt cancel t08 2>&1); [ "$(field "$board/t08.md" status)" = canceled ] && ok "cancel" || no "cancel: $out"
+sleep 1; pgrep -f "sleep 30$" >/dev/null && no "cancel left the worker's child processes running" || ok "cancel stops the worker's child processes"
+out=$(holt clean t08 --discard --yes 2>&1)
+
+echo "== dashboard"
+printf 'STUB:slow\n' | holt task new "Dash slow" --brief-file - >/dev/null
+holt spawn t09 --as b >/dev/null 2>&1; sleep 1
+dj=$(holt dash --json 2>&1)
+printf '%s' "$dj" | jq -e '.summary.accounts >= 4' >/dev/null && ok "dash counts accounts" || no "dash accounts: $dj"
+printf '%s' "$dj" | jq -e '.summary.machines == 2 and .summary.reachable == 2' >/dev/null && ok "dash sees both machines" || no "dash machines: $(printf '%s' "$dj" | jq -c .machines)"
+printf '%s' "$dj" | jq -e '[.jobs[] | select(.state == "working" and .task == "t09" and .title == "Dash slow")] | length == 1' >/dev/null && ok "dash shows the running job with its title" || no "dash jobs: $(printf '%s' "$dj" | jq -c .jobs)"
+printf '%s' "$dj" | jq -e '.accounts[] | select(.account == "claude:b") | .running == 1' >/dev/null && ok "dash counts running per account" || no "dash running: $(printf '%s' "$dj" | jq -c .accounts)"
+printf '%s' "$dj" | jq -e '.accounts[] | select(.account == "claude:c") | .machine == "air"' >/dev/null && ok "dash knows where each account lives" || no "dash account machine"
+out=$(holt dash 2>&1); has "$out" "Needs you" && ok "dash text view" || no "dash text: $out"
+holt wait t09 --timeout 60 >/dev/null 2>&1
+dj=$(holt dash --json 2>&1)
+printf '%s' "$dj" | jq -e '[.attention[] | select(.id == "t09" and .status == "review")] | length == 1' >/dev/null && ok "dash lists work waiting for review" || no "dash attention: $(printf '%s' "$dj" | jq -c .attention)"
+printf '%s' "$dj" | jq -e '.jobs[] | select(.task == "t09") | .activity | startswith("finished")' >/dev/null && ok "dash shows the last activity" || no "dash activity: $(printf '%s' "$dj" | jq -c '.jobs[] | select(.task == "t09")')"
+holt merge t09 --clean >/dev/null 2>&1
+
+echo "== failure, logs, status, hook, doctor"
+printf 'STUB:fail\n' | holt task new "Breaks" --brief-file - >/dev/null
+holt spawn t10 --as b >/dev/null 2>&1
+out=$(holt wait t10 --timeout 60 2>&1); has "$out" failed && ok "a crashing worker is failed" || no "wait t09: $out"
+out=$(holt logs t10 2>&1); has "$out" "init" && ok "logs pretty-prints" || no "logs: $out"
+out=$(holt status --all 2>&1); has "$out" "t10" && has "$out" "failed" && ok "status table" || no "status: $out"
+out=$(holt status --json 2>&1); printf '%s' "$out" | jq -e 'length >= 9' >/dev/null && ok "status --json" || no "status --json: $out"
+out=$(holt hook session-start 2>&1); has "$out" "t10" && ok "SessionStart hook lists open tasks" || no "hook: $out"
+out=$(HOLT_ROLE=worker holt hook session-start 2>&1); [ -z "$out" ] && ok "hook is silent in workers" || no "hook in worker: $out"
+out=$(holt doctor 2>&1); has "$out" "Machines" && ok "doctor runs" || no "doctor: $out"
+
+echo
+echo "$pass passed, $fail failed  (bash $BASH_VERSION)"
+[ "$fail" = 0 ]

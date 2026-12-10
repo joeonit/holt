@@ -1,0 +1,12 @@
+{
+  "name": "holt",
+  "owner": { "name": "holt contributors" },
+  "description": "holt: one Claude Code lead, workers on your own Claude, Codex and Antigravity accounts and machines.",
+  "plugins": [
+    {
+      "name": "holt",
+      "source": "./plugin",
+      "description": "Run one Claude Code session as the lead of workers on several subscriptions and machines (Claude, Codex, Antigravity), through the holt CLI."
+    }
+  ]
+}

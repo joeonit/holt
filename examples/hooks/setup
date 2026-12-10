@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Example holt setup hook: runs in each new worker worktree before the worker starts.
+# Put it at <repo>/.holt/hooks/setup (shared, committed) or ~/.config/holt/repos/<repo>/setup
+# (yours only), and make it executable. Its output goes to the job's hooks.log.
+#
+# Available: HOLT_TASK (t03), HOLT_ACCOUNT (claude:b), HOLT_BRANCH, HOLT_WORKTREE, HOLT_REPO.
+set -euo pipefail
+
+# 1. Dependencies (each worktree has its own node_modules / venv).
+if [ -f package-lock.json ]; then npm ci --silent; fi
+if [ -f uv.lock ]; then uv sync --quiet; fi
+
+# 2. A .env per worker, from a template, with a port and database of its own so parallel workers
+#    don't collide. Derive a stable number from the task id (t03 -> 3).
+n=$((10#${HOLT_TASK#t}))
+if [ -f .env.example ] && [ ! -f .env ]; then
+  sed -e "s/^PORT=.*/PORT=$((3000 + n))/" \
+      -e "s/^DATABASE_NAME=.*/DATABASE_NAME=app_${HOLT_TASK}/" .env.example >.env
+fi
+
+# 3. A database for this worker (example: Postgres).
+# createdb "app_${HOLT_TASK}" 2>/dev/null || true
+# DATABASE_NAME="app_${HOLT_TASK}" npm run db:migrate
