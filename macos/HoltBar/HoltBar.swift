@@ -1468,9 +1468,17 @@ struct SettingsTab: View {
 
 // MARK: - Panel
 
+struct ContentHeight: PreferenceKey {
+  static var defaultValue: CGFloat = 0
+  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 struct Panel: View {
   @EnvironmentObject var store: Store
   var snapshot = false
+  /// The menu-bar window sizes itself from its content, and a ScrollView alone has no height of its
+  /// own (it collapsed to nothing), so measure the content and give the scroll area that height.
+  @State private var contentHeight: CGFloat = 300
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -1480,7 +1488,14 @@ struct Panel: View {
       }
       .pickerStyle(.segmented).labelsHidden().controlSize(.small)
       Divider()
-      if snapshot { content } else { ScrollView { content.padding(.trailing, 6) }.frame(maxHeight: 580) }
+      if snapshot { content } else {
+        ScrollView {
+          content.padding(.trailing, 6)
+            .background(GeometryReader { g in Color.clear.preference(key: ContentHeight.self, value: g.size.height) })
+        }
+        .frame(height: min(max(contentHeight, 60), 580))
+        .onPreferenceChange(ContentHeight.self) { h in if h > 0 { contentHeight = h } }
+      }
       if let t = store.toast { toast(t) }
       Divider()
       footer
@@ -1560,20 +1575,21 @@ struct MenuLabel: View {
 enum Entry {
   // `HoltBar --snapshot out.png [--tab now|accounts|machines|stats|settings] [--expand] [--focus ID]`
   // renders the panel once to a PNG and exits (for docs and tests). --focus opens one account's
-  // editor (claude:b) or one machine's (machine:air); --expand opens every row.
+  // editor (claude:b) or one machine's (machine:air); --expand opens every row; --live lays it out
+  // as the menu-bar window does (scrolling, 580 pt at most) to check sizing.
   static func main() {
     let args = CommandLine.arguments
     if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
       let tab = args.firstIndex(of: "--tab").flatMap { $0 + 1 < args.count ? Tab(rawValue: args[$0 + 1].capitalized) : nil } ?? .now
       let focus = args.firstIndex(of: "--focus").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
-      MainActor.assumeIsolated { snapshot(to: args[i + 1], tab: tab, expand: args.contains("--expand"), focus: focus) }
+      MainActor.assumeIsolated { snapshot(to: args[i + 1], tab: tab, expand: args.contains("--expand"), focus: focus, live: args.contains("--live")) }
       return
     }
     HoltBarApp.main()
   }
 
   /// Draws through a real (off-screen) window, so AppKit controls render too.
-  @MainActor static func snapshot(to path: String, tab: Tab, expand: Bool, focus: String?) {
+  @MainActor static func snapshot(to path: String, tab: Tab, expand: Bool, focus: String?, live: Bool = false) {
     _ = NSApplication.shared
     NSApp.setActivationPolicy(.prohibited)
     let store = Store(autoRefresh: false)
@@ -1581,7 +1597,9 @@ enum Entry {
     store.tab = tab
     store.focus = focus
     store.refreshNow()
-    let host = NSHostingView(rootView: Panel(snapshot: true).environmentObject(store).background(Color(nsColor: .windowBackgroundColor)))
+    let host = NSHostingView(rootView: Panel(snapshot: !live).environmentObject(store).background(Color(nsColor: .windowBackgroundColor)))
+    host.layoutSubtreeIfNeeded()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.2))  // let --live measure its content
     let size = host.fittingSize
     host.frame = NSRect(origin: .zero, size: size)
     let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
