@@ -316,10 +316,19 @@ Removes it from the registry.
 
 ## Setup
 
-### `holt install [--no-plugin]`
+### `holt install [--no-plugin] [--statusline] [--no-bar]`
 
 Links `holt` and `holt-agent` into `~/.local/bin`, runs `holt init` if needed, and installs the
-Claude Code plugin from this repo (`holt@holt`). `--no-plugin` skips the plugin.
+Claude Code plugin from this repo (`holt@holt`). `--no-plugin` skips the plugin. `--statusline`
+sets Claude Code's status line to `holt statusline` (account and usage, every 30 s; a backup of
+`settings.json` goes next to it). On Omarchy it also installs the `holt.bar` widget and puts it on
+the bar; `--no-bar` installs it without changing the bar. See [linux.md](linux.md).
+
+### `holt statusline`
+
+Claude Code's status line (it pipes the session's JSON on stdin): the account and its 5-hour and
+weekly usage, recorded as that account's live usage for `holt spawn` and `holt accounts`. In tmux it
+sets pane options for the theme to draw instead.
 
 ### `holt init`
 

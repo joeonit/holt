@@ -56,8 +56,12 @@ EOF
 
 # ---------- holt install ----------
 cmd_install() {
-  local noplugin=0 bin="$HOME/.local/bin" f
-  [ "${1:-}" = --no-plugin ] && noplugin=1
+  local noplugin=0 statusline=0 nobar=0 bin="$HOME/.local/bin" f
+  while [ $# -gt 0 ]; do
+    case $1 in --no-plugin) noplugin=1 ;; --statusline) statusline=1 ;; --no-bar) nobar=1 ;;
+      *) holt_die "install: --no-plugin, --statusline, --no-bar" ;; esac
+    shift
+  done
   mkdir -p "$bin"
   for f in holt holt-agent; do
     if [ -L "$bin/$f" ] || [ ! -e "$bin/$f" ]; then ln -sf "$HOLT_HOME/bin/$f" "$bin/$f"; echo "  linked $bin/$f"
@@ -67,14 +71,61 @@ cmd_install() {
   [ -d "$HOLT_CONFIG_DIR" ] || cmd_init
   if [ "$noplugin" = 0 ] && command -v claude >/dev/null; then
     echo "  Claude Code plugin (skills, /holt: commands, reviewer agent, SessionStart hook):"
-    env -u CLAUDE_CONFIG_DIR claude plugin marketplace add "$HOLT_HOME" >/dev/null 2>&1 ||
-      env -u CLAUDE_CONFIG_DIR claude plugin marketplace update holt >/dev/null 2>&1
-    if env -u CLAUDE_CONFIG_DIR claude plugin install holt@holt >/dev/null 2>&1; then
+    holt_claude_main plugin marketplace add "$HOLT_HOME" >/dev/null 2>&1 ||
+      holt_claude_main plugin marketplace update holt >/dev/null 2>&1
+    if holt_claude_main plugin install holt@holt >/dev/null 2>&1; then
       echo "  installed holt@holt (shared with every profile that links ~/.claude/plugins). Run /reload-plugins in open sessions."
     else
       holt_warn "plugin install failed; inside Claude: /plugin marketplace add $HOLT_HOME  then  /plugin install holt@holt"
     fi
   fi
+  [ "$statusline" = 1 ] && install_statusline "$bin/holt"
+  holt_is_omarchy && install_omarchy_bar "$nobar"
+  return 0
+}
+
+# Omarchy: the holt bar widget (linux/omarchy/holt.bar), the Linux counterpart of HoltBar.
+# Copied, not linked: the shell resolves a link to its real path and its file watcher doesn't follow
+# links, so a linked plugin never reloads. A copy in ~/.config/omarchy/plugins reloads the moment
+# `holt install` rewrites it (run it after `git pull`).
+OMARCHY_PLUGIN_ID=holt.bar
+install_omarchy_bar() { # nobar
+  local src="$HOLT_HOME/linux/omarchy/$OMARCHY_PLUGIN_ID" dst="$HOME/.config/omarchy/plugins/$OMARCHY_PLUGIN_ID"
+  [ -d "$src" ] || return 0
+  mkdir -p "${dst%/*}"
+  if [ -L "$dst" ]; then rm -f "$dst"   # an older holt linked it
+  elif [ -e "$dst" ] && ! jq -e --arg id "$OMARCHY_PLUGIN_ID" '.id == $id' "$dst/manifest.json" >/dev/null 2>&1; then
+    holt_warn "$dst exists and is not holt's plugin: left alone"; return 0
+  fi
+  if diff -rq "$src" "$dst" >/dev/null 2>&1; then echo "  Omarchy bar widget: $dst up to date"
+  else
+    mkdir -p "$dst" && cp -R "$src/." "$dst/" && echo "  Omarchy bar widget: installed $dst"
+  fi
+  if [ "$1" = 1 ]; then echo "  put it on the bar with:  omarchy bar put $OMARCHY_PLUGIN_ID --section right"; return 0; fi
+  # `put` leaves a widget that is already on the bar where it is. A plugin linked a moment ago may
+  # not be discovered yet: reload the shell's plugins and try once more.
+  if omarchy bar put "$OMARCHY_PLUGIN_ID" --section right >/dev/null 2>&1 ||
+    { omarchy-shell shell reloadPlugins >/dev/null 2>&1; sleep 2; omarchy bar put "$OMARCHY_PLUGIN_ID" --section right >/dev/null 2>&1; }; then
+    echo "  Omarchy bar widget: on the bar (click: card · right-click: refresh · middle-click: holt dash)"
+  else
+    holt_warn "omarchy bar put $OMARCHY_PLUGIN_ID failed; run it yourself"
+  fi
+}
+
+# Claude Code's status line -> `holt statusline`, in ~/.claude/settings.json (shared by every
+# profile that links it). Refreshed every 30 s, so idle sessions keep their account's usage
+# current. A backup of settings.json goes next to it.
+install_statusline() {
+  local holt=$1 s="$HOME/.claude/settings.json" cur tmp
+  [ -e "$s" ] || { mkdir -p "$HOME/.claude"; echo '{}' >"$s"; }
+  cur=$(jq -r '.statusLine.command // empty' "$s" 2>/dev/null) || holt_die "$s is not valid JSON: nothing changed"
+  if [ "$cur" = "$holt statusline" ]; then echo "  status line: already holt statusline"; return 0; fi
+  cp "$s" "$s.bak-$(date +%Y%m%d-%H%M%S)"
+  tmp=$(mktemp "${TMPDIR:-/tmp}/holt-settings.XXXXXX")
+  # Write through the file, not a rename: the profiles' settings.json are links to it.
+  jq --arg c "$holt statusline" '.statusLine = {type: "command", command: $c, refreshInterval: 30}' "$s" >"$tmp" &&
+    cat "$tmp" >"$s" && echo "  status line: holt statusline${cur:+ (was: $cur)}; backup next to $s"
+  rm -f "$tmp"
 }
 
 # ---------- accounts ----------
@@ -372,7 +423,7 @@ cmd_doctor() {
   bad() { printf '  %sFAIL%s %s\n' "$C_RED" "$C_0" "$*"; worst=2; }
   echo "${C_B}Tools${C_0}"
   local t
-  for t in git jq; do command -v $t >/dev/null && ok "$t" || bad "$t missing (brew install $t)"; done
+  for t in git jq; do command -v $t >/dev/null && ok "$t" || bad "$t missing ($(holt_pkg_hint $t))"; done
   git --version >/dev/null 2>&1 || bad "git does not run (macOS: xcode-select --install)"
   for t in claude codex agy tmux; do command -v $t >/dev/null && ok "$t $($t --version 2>/dev/null | head -1 | awk '{print $NF}')" || wn "$t not installed (only needed for that vendor)"; done
   command -v holt >/dev/null && ok "holt on PATH" || wn "holt not on PATH (holt install)"
@@ -419,7 +470,24 @@ $(agent_call "$m" accounts 2>/dev/null | jq -c --arg m "$m" '. + {machine:$m}')"
 
   echo; echo "${C_B}Claude Code plugin${C_0}"
   if command -v claude >/dev/null; then
-    env -u CLAUDE_CONFIG_DIR claude plugin list 2>/dev/null | grep 'holt@holt' >/dev/null && ok "holt plugin installed" || wn "holt plugin not installed (holt install)"
+    holt_claude_main plugin list 2>/dev/null | grep 'holt@holt' >/dev/null && ok "holt plugin installed" || wn "holt plugin not installed (holt install)"
+    local sl; sl=$(jq -r '.statusLine.command // empty' "$HOME/.claude/settings.json" 2>/dev/null)
+    case $sl in
+      *"holt statusline") ok "status line is holt statusline (keeps every account's usage current)" ;;
+      *) wn "status line is '${sl:-none}': usage of accounts without workers may be stale (holt install --statusline)" ;;
+    esac
+  fi
+  if holt_is_omarchy; then
+    echo; echo "${C_B}Omarchy${C_0}"
+    case $(command -v claude 2>/dev/null) in
+      */omarchy/agent-accounts/*) ok "Omarchy's account wrapper in front of claude: holt pins claude:main to ~/.claude" ;;
+    esac
+    local pd="$HOME/.config/omarchy/plugins/$OMARCHY_PLUGIN_ID"
+    if [ ! -e "$pd" ]; then wn "bar widget not installed (holt install)"
+    elif [ -L "$pd" ]; then wn "bar widget is a link, which Omarchy never reloads (holt install copies it)"
+    elif diff -rq "$HOLT_HOME/linux/omarchy/$OMARCHY_PLUGIN_ID" "$pd" >/dev/null 2>&1; then ok "bar widget $OMARCHY_PLUGIN_ID matches this holt"
+    else wn "bar widget $OMARCHY_PLUGIN_ID differs from this holt (holt install updates it)"; fi
+    command -v notify-send >/dev/null || command -v omarchy-notification-send >/dev/null || wn "no notify-send: holt wait --notify stays silent"
   fi
 
   if ROOT=$(holt_main_root . 2>/dev/null); then

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Stub `omarchy-shell` for holt's tests: logs the IPC call, never reaches the running shell.
+[ -n "${STUB_LOG:-}" ] && printf 'omarchy-shell %s\n' "$*" >>"$STUB_LOG"
+exit 0

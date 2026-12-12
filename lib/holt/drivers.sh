@@ -101,22 +101,35 @@ driver_usage() {
   now=$(holt_epoch)
   case $vendor in
     claude)
+      # The freshest of: Claude Code's own cache in .claude.json (written only now and then, e.g.
+      # when /usage is opened), and holt's live record (`holt statusline` on every status-line
+      # refresh, and every worker turn's rate_limit_event).
+      local cache="" live="" lf
       if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then f="$CLAUDE_CONFIG_DIR/.claude.json"; else f="$HOME/.claude.json"; fi
-      # Older than 5 minutes, missing, or left over from another login: ask Claude Code again.
-      if [ -r "$f" ] && command -v claude >/dev/null && jq -e --argjson now "$now" '.oauthAccount != null
+      lf=$(holt_live_file "$acct")
+      if [ -r "$lf" ]; then
+        live=$(jq -c --arg a "$acct" --argjson now "$now" '{account:$a, vendor:"claude", five_hour, seven_day,
+          five_resets, seven_resets, age_s:($now - (.at // 0)), source:(.source // "live")}' "$lf" 2>/dev/null)
+      fi
+      # The cache is older than 5 minutes, missing, or left over from another login: ask Claude Code
+      # again, unless a session on this account reported its usage in the last 5 minutes.
+      if [ "$(printf '%s' "$live" | jq -r '(.age_s // 1e9) < 300' 2>/dev/null)" != true ] &&
+        [ -r "$f" ] && command -v claude >/dev/null && jq -e --argjson now "$now" '.oauthAccount != null
           and (.cachedUsageUtilization.accountUuid != .oauthAccount.accountUuid
                or ($now - ((.cachedUsageUtilization.fetchedAtMs // 0) / 1000)) > 300)' "$f" >/dev/null 2>&1; then
         claude_usage_refresh; now=$(holt_epoch)
       fi
       if [ -r "$f" ] && jq -e '.cachedUsageUtilization.utilization != null and (.cachedUsageUtilization.accountUuid == null
           or .oauthAccount.accountUuid == null or .cachedUsageUtilization.accountUuid == .oauthAccount.accountUuid)' "$f" >/dev/null 2>&1; then
-        jq -c --arg a "$acct" --argjson now "$now" '.cachedUsageUtilization as $c | $c.utilization as $u
+        cache=$(jq -c --arg a "$acct" --argjson now "$now" '.cachedUsageUtilization as $c | $c.utilization as $u
           | {account:$a, vendor:"claude", five_hour:($u.five_hour.utilization // null), seven_day:($u.seven_day.utilization // null),
              five_resets:($u.five_hour.resets_at // null), seven_resets:($u.seven_day.resets_at // null),
-             age_s:(if $c.fetchedAtMs then ($now - ($c.fetchedAtMs / 1000 | floor)) else null end), source:"claude cache"}' "$f"
-      else
-        jq -cn --arg a "$acct" '{account:$a, vendor:"claude", five_hour:null, seven_day:null, source:"no usage yet (is this account signed in?)"}'
+             age_s:(if $c.fetchedAtMs then ($now - ($c.fetchedAtMs / 1000 | floor)) else null end), source:"claude cache"}' "$f")
       fi
+      printf '%s\n%s\n' "$cache" "$live" | jq -cs --arg a "$acct" '
+        if length == 0 then {account:$a, vendor:"claude", five_hour:null, seven_day:null,
+                             source:"no usage yet (is this account signed in?)"}
+        else sort_by(.age_s // 1e12) | .[0] end'
       ;;
     codex)
       local dir=${CODEX_HOME:-$HOME/.codex} last

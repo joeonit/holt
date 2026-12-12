@@ -1,0 +1,21 @@
+{
+  "title": "holt",
+  "tooltip.idle": "holt: nothing running",
+  "tooltip.busy": "holt: %1 running, %2 need you",
+  "tooltip.missing": "holt is not installed (holt install)",
+  "summary": "%1 accounts · %2 running · %3 need you",
+  "section.attention": "Needs you",
+  "section.running": "Running",
+  "section.accounts": "Accounts",
+  "section.machines": "Machines",
+  "nothing": "nothing",
+  "starting": "starting…",
+  "signedOut": "signed out",
+  "unknown": "no usage yet",
+  "machine.up": "%1 · %2 of %3 slots · %4 GB free",
+  "machine.down": "%1 · unreachable",
+  "action.dash": "Dashboard",
+  "action.refresh": "Refresh",
+  "error": "holt dash failed: %1",
+  "notify.title": "holt: %1 needs you"
+}

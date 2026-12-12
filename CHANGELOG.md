@@ -28,8 +28,27 @@
   reads the 5-hour and weekly windows `agy usage --json` reports.
 - Fix: a worker's status check could take git's index lock while holt was committing a Codex
   worker's turn, which left the work uncommitted (`--no-optional-locks`).
-- The README now says the lead can be any agent (Claude Code, Codex, T3 Code, ...). A Linux tray
-  app is coming soon.
+- The README now says the lead can be any agent (Claude Code, Codex, T3 Code, ...).
+- **Linux and Omarchy** ([docs/linux.md](docs/linux.md)):
+  - A holt widget for the Omarchy bar (`linux/omarchy/holt.bar`): running workers, tasks that need
+    you (click one to open its result), every account's 5-hour and weekly usage, machines, and a
+    notification when a task newly needs you. It follows the Omarchy theme. `holt install` installs
+    it and puts it on the bar (`--no-bar` leaves the bar alone).
+  - Omarchy's `claude` and `codex` wrappers can't move `claude:main` / `codex:main` workers onto the
+    account the lead runs on: holt pins main explicitly.
+  - `holt wait --notify` uses Omarchy's notifier and refreshes the bar widget.
+  - `holt-agent probe` reports the battery on Linux laptops; install hints name pacman, apt or dnf.
+- `holt statusline` (`holt install --statusline`): Claude Code's status line shows the account and
+  its 5-hour and weekly usage, in tmux as pane options for a theme to draw. Every refresh records
+  the account's live usage, so limits work without waiting for Claude's own cache.
+- A worker turn's `rate_limit_event` updates the account's usage too.
+- Fix: several sessions on one account made its usage bounce (an idle session kept reporting its
+  older, lower numbers). Readings now merge per window: the highest within a window, a new window
+  replaces the old one.
+- Fix: a worker's QUESTION that mentions "rate limit" or "429" was taken for a limit hit.
+- Fix: live usage written in the same second as the usage cache was missed under bash 3.2.
+- `tests/test-holt-bar`: the bar widget's strings, plain-text safety, and the checks on task ids and
+  paths that reach the terminal.
 
 ## 0.1.0
 

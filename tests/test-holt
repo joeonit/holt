@@ -224,6 +224,89 @@ holt account add claude:z --no-login >/dev/null 2>&1; holt account set z max_wor
 grep -q 'claude:z' "$cfg" && no "account rm leaves its settings" || ok "account rm removes its settings"
 rm -f "$HOME/.local/state/holt/usage/claude_b.json"
 
+echo "== Linux: Omarchy's account wrapper, live usage, status line"
+live="$HOME/.local/state/holt/live"
+id=$(printf 'Pin check.\nSTUB:done\n' | holt task new "Pinned main" --brief-file -)
+: >"$T/env.log"
+STUB_ENV_LOG="$T/env.log" OMARCHY_AGENT_CLAUDE_HOME="$HOME/.claude-b" CLAUDE_CONFIG_DIR="$HOME/.claude-b" \
+  holt spawn "$id" --as claude:main --force >/dev/null 2>&1
+holt wait "$id" --timeout 60 >/dev/null 2>&1
+grep -qx 'claude:main pin= cfg=unset' "$T/env.log" && ok "claude:main stays main under Omarchy's wrapper (empty pin, no CLAUDE_CONFIG_DIR)" ||
+  no "main's environment: $(grep '^claude:main' "$T/env.log")"
+holt merge "$id" --clean --skip-test >/dev/null 2>&1
+
+holt account set b pause_5h 50 >/dev/null
+id=$(printf 'Usage event.\nSTUB:rl\n' | holt task new "Usage event" --brief-file -)
+holt spawn "$id" --as b >/dev/null 2>&1; holt wait "$id" --timeout 60 >/dev/null 2>&1
+out=$(holt usage claude:b --refresh 2>&1); has "$out" "42%" && has "$out" "worker run" && ok "a worker turn's rate_limit_event becomes the account's usage" || no "usage after rate_limit_event: $out"
+holt merge "$id" --clean --skip-test >/dev/null 2>&1
+
+sl() { printf '{"rate_limits":{"five_hour":{"used_percentage":%s},"seven_day":{"used_percentage":%s}}}' "$1" "$2" |
+  CLAUDE_CONFIG_DIR="$HOME/.claude-b" COLUMNS=70 holt statusline 2>&1; }
+out=$(sl 61.5 9); has "$out" "61%" && has "$out" "9%" && ok "statusline draws account and usage" || no "statusline: $out"
+has "$(jq -r .source "$live/claude_b.json" 2>/dev/null)" statusline && ok "statusline records live usage" || no "live file: $(cat "$live/claude_b.json" 2>&1)"
+out=$(echo '{}' | CLAUDE_CONFIG_DIR="$HOME/.claude-b" holt statusline 2>&1); has "$out" "61%" && ok "a new session shows the account's last numbers" || no "statusline before first reply: $out"
+id=$(printf 'STUB:done\n' | holt task new "Over the limit" --brief-file -)
+out=$(holt spawn "$id" --as b 2>&1); has "$out" "at its limit" && ok "spawn sees the status line's usage at once (no stale 5-minute cache)" || no "spawn at 61% with pause 50: $out"
+# The window resets: a later resets_at, as Claude sends it (without one a lower number may be stale).
+printf '{"rate_limits":{"five_hour":{"used_percentage":10,"resets_at":%s},"seven_day":{"used_percentage":9}}}' $(($(date +%s) + 30000)) |
+  CLAUDE_CONFIG_DIR="$HOME/.claude-b" COLUMNS=70 holt statusline >/dev/null 2>&1
+out=$(holt spawn "$id" --as b 2>&1); has "$out" "working" && ok "and spawns again when usage drops" || no "spawn at 10%: $out"
+holt wait "$id" --timeout 60 >/dev/null 2>&1; holt merge "$id" --clean --skip-test >/dev/null 2>&1
+holt account unset b pause_5h >/dev/null
+
+id=$(printf 'STUB:rlq\n' | holt task new "Retry question" --brief-file -)
+holt spawn "$id" --as b >/dev/null 2>&1
+out=$(holt wait "$id" --timeout 60 2>&1); has "$out" "input-required" && ok "a QUESTION that mentions rate limits stays a question" || no "rlq: $out"
+holt clean "$id" --discard --yes >/dev/null 2>&1
+id=$(printf 'STUB:limited\n' | holt task new "Hits the limit" --brief-file -)
+holt spawn "$id" --as b >/dev/null 2>&1
+out=$(holt wait "$id" --timeout 60 2>&1); has "$out" "limited" && ok "a real limit hit is limited" || no "limited: $out"
+holt clean "$id" --discard --yes >/dev/null 2>&1
+
+out=$(holt install --no-plugin --statusline 2>&1)
+has "$(jq -r .statusLine.command "$HOME/.claude/settings.json")" "holt statusline" && ok "install --statusline sets Claude's status line" || no "install --statusline: $out"
+check "settings.json is still shared with the profiles" test -L "$HOME/.claude-b/settings.json"
+out=$(holt doctor 2>&1); has "$out" "status line is holt statusline" && ok "doctor checks the status line" || no "doctor status line: $(printf '%s\n' "$out" | grep -i 'status line')"
+
+echo "== Several sessions on one account: live usage merges by window"
+now=$(date +%s); r5=$((now + 3600)); r7=$((now + 86400))
+slr() { printf '{"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}}}' "$1" "$2" "$3" "$4" |
+  CLAUDE_CONFIG_DIR="$HOME/.claude-c" COLUMNS=70 holt statusline 2>&1; }
+lv() { jq -r "[.five_hour, .seven_day] | map(tostring) | join(\" \")" "$live/claude_c.json"; }
+slr 55 "$r5" 20 "$r7" >/dev/null
+out=$(slr 6 "$r5" 20 "$r7")   # an idle session in the same window, with an old, lower number
+[ "$(lv)" = "55 20" ] && ok "an idle session's older, lower reading doesn't lower the account's usage" || no "same window: $(lv)"
+has "$out" "55%" && ok "and its pill shows the account's number, not its own stale one" || no "pill: $out"
+slr 3 $((r5 + 18000)) 20 "$r7" >/dev/null   # the 5-hour window has reset
+[ "$(lv)" = "3 20" ] && ok "a new window (later reset) takes the new reading" || no "new window: $(lv)"
+slr 90 $((now - 60)) 20 "$r7" >/dev/null   # a reading from a window that has already ended
+[ "$(lv)" = "3 20" ] && ok "a reading from an ended window is ignored" || no "ended window: $(lv)"
+
+echo "== Omarchy: bar widget, notifications (stub omarchy, omarchy-shell)"
+pdir="$HOME/.config/omarchy/plugins/holt.bar"
+out=$(holt install --no-plugin 2>&1)
+check "no Omarchy config: install leaves the bar alone" test ! -e "$pdir"
+mkdir -p "$HOME/.config/omarchy"
+: >"$STUB_LOG"
+out=$(holt install --no-plugin 2>&1)
+diff -rq "$root/linux/omarchy/holt.bar" "$pdir" >/dev/null 2>&1 && [ ! -L "$pdir" ] && ok "install copies the holt.bar plugin (a link never reloads)" || no "plugin copy: $(ls -la "$pdir" 2>&1) / $out"
+grep -qx 'omarchy bar put holt.bar --section right' "$STUB_LOG" && ok "install puts holt.bar on the bar" || no "bar put: $(cat "$STUB_LOG")"
+: >"$STUB_LOG"; holt install --no-plugin --no-bar >/dev/null 2>&1
+grep -q 'bar put' "$STUB_LOG" && no "--no-bar still put it on the bar" || ok "--no-bar installs but leaves the bar layout alone"
+out=$(holt doctor 2>&1); has "$out" "bar widget holt.bar matches this holt" && ok "doctor checks the bar widget" || no "doctor bar: $(printf '%s\n' "$out" | grep -A3 Omarchy)"
+rm -rf "$pdir"; ln -s "$root/linux/omarchy/holt.bar" "$pdir"; holt install --no-plugin >/dev/null 2>&1
+check "an old link is replaced by a copy" bash -c "[ ! -L '$pdir' ] && [ -f '$pdir/BarWidget.qml' ]"
+check "plugin manifest is valid JSON with id holt.bar" bash -c "jq -e '.id == \"holt.bar\" and .entryPoints.barWidget == \"BarWidget.qml\"' '$root/linux/omarchy/holt.bar/manifest.json'"
+check "plugin strings are valid JSON" jq -e . "$root/linux/omarchy/holt.bar/i18n/en.json"
+id=$(printf 'STUB:done\n' | holt task new "Notify me" --brief-file -)
+holt spawn "$id" --as b >/dev/null 2>&1; : >"$STUB_LOG"
+holt wait "$id" --timeout 60 --notify >/dev/null 2>&1; sleep 1
+grep -q '^omarchy-notification-send .*holt' "$STUB_LOG" && ok "wait --notify uses Omarchy's notifier" || no "notify: $(cat "$STUB_LOG")"
+grep -qx 'omarchy-shell holt.bar refresh' "$STUB_LOG" && ok "and refreshes the bar widget" || no "bar refresh: $(cat "$STUB_LOG")"
+holt merge "$id" --clean --skip-test >/dev/null 2>&1
+out=$(holt-agent probe 2>&1); jq -e 'has("power")' >/dev/null <<<"$out" && ok "probe reports power (battery on Linux laptops)" || no "probe: $out"
+
 echo
 echo "$pass passed, $fail failed  (bash $BASH_VERSION)"
 [ "$fail" = 0 ]

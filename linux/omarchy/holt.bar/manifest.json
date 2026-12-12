@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "holt.bar",
+  "name": "holt",
+  "version": "0.1.0",
+  "author": "holt",
+  "license": "MIT",
+  "homepage": "https://github.com/joeonit/holt",
+  "description": "holt in the Omarchy bar: running workers, tasks that need you, and every account's 5-hour and weekly usage, from holt dash --json.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "holt",
+    "description": "Workers, tasks that need you, and account limits for holt",
+    "category": "AI",
+    "aliases": ["holt", "agents", "workers"],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": { "refreshIntervalSec": 60 },
+    "schema": [
+      { "key": "refreshIntervalSec", "type": "integer", "label": "Refresh interval (seconds)", "min": 15, "max": 900, "step": 15, "defaultValue": 60,
+        "description": "How often holt dash runs while nothing is running. With workers running it refreshes every 20 seconds." }
+    ]
+  }
+}
