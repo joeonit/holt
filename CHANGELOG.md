@@ -32,8 +32,10 @@
 - **Linux and Omarchy** ([docs/linux.md](docs/linux.md)):
   - A holt widget for the Omarchy bar (`linux/omarchy/holt.bar`): running workers, tasks that need
     you (click one to open its result), every account's 5-hour and weekly usage, machines, and a
-    notification when a task newly needs you. It follows the Omarchy theme. `holt install` installs
-    it and puts it on the bar (`--no-bar` leaves the bar alone).
+    notification when a task newly needs you. Clicking it opens a panel built like Omarchy's Wi-Fi,
+    Bluetooth and audio panels (same parts, keyboard, Tab between panels, theme, language and
+    motion). `holt install` installs it and puts it on the bar (`--no-bar` leaves the bar alone);
+    when it replaces a changed widget it restarts the Omarchy shell so the new code loads.
   - Omarchy's `claude` and `codex` wrappers can't move `claude:main` / `codex:main` workers onto the
     account the lead runs on: holt pins main explicitly.
   - `holt wait --notify` uses Omarchy's notifier and refreshes the bar widget.
@@ -47,6 +49,9 @@
   replaces the old one.
 - Fix: a worker's QUESTION that mentions "rate limit" or "429" was taken for a limit hit.
 - Fix: live usage written in the same second as the usage cache was missed under bash 3.2.
+- Fix: several holt runs reading usage at once (the Omarchy bar starts one per monitor) shared one
+  temp file, so some accounts came back "unreachable" with no usage. Each run now has its own, and
+  a failed read falls back to the last cached reading.
 - `tests/test-holt-bar`: the bar widget's strings, plain-text safety, and the checks on task ids and
   paths that reach the terminal.
 

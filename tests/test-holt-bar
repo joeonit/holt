@@ -49,6 +49,19 @@ for k in $(jq -r 'to_entries[] | select(.value | test("%[0-9]")) | .key' "$P/i18
 done
 [ -z "$bad" ] && ok "every placeholder gets an .arg()" || no "placeholders left empty:$bad"
 
+echo "== built like Omarchy's own panels (Wi-Fi, Bluetooth, audio)"
+grep -qx 'Panel {' "$Q" && ok "root is Omarchy's Panel (open/close/opened, hotkey summon, Tab between panels)" || no "root is not Panel"
+grep -q 'KeyboardPanel {' "$Q" && ok "the box is a KeyboardPanel" || no "no KeyboardPanel"
+grep -q 'PopupCard' "$Q" && no "still uses PopupCard" || ok "no PopupCard"
+grep -q 'BarIconButton {' "$Q" && ok "bar icon is a BarIconButton" || no "no BarIconButton"
+for part in PanelKeyCatcher PanelHero PanelSectionHeader PanelSeparator CursorSurface; do
+  grep -q "$part" "$Q" && ok "uses $part" || no "missing $part"
+done
+grep -q 'onTabRequested: function(direction) { root.switchPanel(direction) }' "$Q" &&
+  ok "Tab moves to the neighbouring panel" || no "Tab does not switch panels"
+grep -q 'onCloseRequested: root.close()' "$Q" && ok "Esc closes" || no "Esc does not close"
+grep -nE 'duration: [0-9]' "$Q" && no "a bare animation duration (use Style.duration)" || ok "every duration goes through Style.duration"
+
 echo "== safety"
 raw=$(grep -nE '(^|[^A-Za-z])Text \{' "$Q" | grep -v 'component Label: Text {')
 [ -z "$raw" ] && ok "no bare Text: every label goes through the PlainText Label" || no "bare Text elements: $raw"
@@ -56,7 +69,8 @@ awk '/component Label: Text \{/,/^  \}/' "$Q" | grep -q 'textFormat: Text.PlainT
   ok "Label is Text.PlainText (board data never renders as markup)" || no "Label is not PlainText"
 grep -q 'bar\.run(' "$Q" && no "bar.run() builds a shell string" || ok "no bar.run(): commands are argument arrays"
 grep -E 'command *[:=]' "$Q" | grep -vE '\[|holtBin|args' >/dev/null && no "a command that is not an array" || ok "every Process command is an array"
-grep -q 'resultCommand(modelData)' "$Q" && grep -q 'function resultCommand' "$Q" &&
+grep -q 'openTerminal(resultCommand(attention\[' "$Q" && grep -q 'function resultCommand' "$Q" &&
+  ! grep -nE 'openTerminal\([^)]*modelData' "$Q" >/dev/null &&
   ok "task actions go through resultCommand (checked id and path)" || no "task actions bypass resultCommand"
 
 if command -v node >/dev/null; then
@@ -94,7 +108,7 @@ if [ -z "${CI:-}" ] && command -v omarchy >/dev/null && command -v omarchy-shell
   errs=$(printf '%s\n' "$out" | grep -vE '^(screenshot|widget):' | grep -v '^$')
   [ -z "$errs" ] && has_shot=$(printf '%s' "$out" | grep -c '^screenshot:') && [ "$has_shot" = 1 ] &&
     ok "renders on the bar with no QML errors" || no "look: $out"
-  out=$(omarchy agent look plugin "$P" --set popupOpen=false --set missing=true --out "${TMPDIR:-/tmp}/holt-bar-missing.png" 2>&1)
+  out=$(omarchy agent look plugin "$P" --set missing=true --out "${TMPDIR:-/tmp}/holt-bar-missing.png" 2>&1)
   printf '%s\n' "$out" | grep -vE '^(screenshot|widget):' | grep -q . && no "look (holt missing): $out" || ok "renders the 'holt not installed' state"
   rm -f "${TMPDIR:-/tmp}"/holt-bar-look.png "${TMPDIR:-/tmp}"/holt-bar-missing.png
 else

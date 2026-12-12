@@ -16,8 +16,9 @@ holt doctor
 
 On Omarchy, `holt install` also copies the bar widget to `~/.config/omarchy/plugins/holt.bar` and
 puts it on the right of the bar (`--no-bar` copies it but leaves your bar layout alone). Run
-`holt install` again after `git pull`: it rewrites the widget only when it changed, and the shell
-reloads it at once.
+`holt install` again after `git pull`: it rewrites the widget only when it changed, and then
+restarts the Omarchy shell (`omarchy-restart-shell`, about a second), because the shell's live
+reload can keep running the old widget code.
 
 ## The bar widget (holt.bar): HoltBar for Linux
 
@@ -28,23 +29,32 @@ reloads it at once.
 | ! `1`, in the urgent colour | one task needs you (finished, asked a question, failed, hit a limit) |
 | dimmed | `holt` is not on this machine (`holt install`) |
 
-- **Click**: a card with **Needs you** (click a task to open its result and board entry in Omarchy's
-  floating terminal), **Running** (task, account @ machine, model, latest action), **Accounts**
-  (role, 5-hour and weekly meters, amber at `warn_amber`, red at `warn_red`), and **Machines** when
-  there is more than one or one is unreachable. **Dashboard** opens `holt dash`.
+- **Click**: holt's panel opens under the icon, built from the same parts as Omarchy's Wi-Fi,
+  Bluetooth and audio panels, so it looks, opens and closes like them. It has a header (holt, how
+  many accounts, running and waiting, the holt version) and these sections:
+  - **Needs you**: click a task to open its result and board entry in Omarchy's floating terminal.
+  - **Running**: task, account @ machine, model, latest action.
+  - **Accounts**: role, default, email, and 5-hour and weekly meters (amber at `warn_amber`, red at
+    `warn_red`).
+  - **Machines**: shown when there is more than one, or one is unreachable.
+  - **Dashboard** and **Refresh** buttons at the bottom.
+- **Keyboard**, as in Omarchy's panels: ↑/↓ or j/k move, Enter opens, `r` refreshes, `d` opens the
+  dashboard, Esc closes, Tab / Shift+Tab move to the next panel on the bar (and back).
 - **Right-click**: refresh now. **Middle-click**: `holt dash` in the floating terminal.
 - **A notification** when a task newly needs you; clicking it opens that task's result.
-- **A hotkey**: `omarchy-shell shell toggle holt.bar` opens the card on the focused monitor, for
+- **A hotkey**: `omarchy-shell shell toggle holt.bar ""` opens the panel on the focused monitor, for
   example in `~/.config/hypr/bindings.conf`:
 
   ```
-  bindd = SUPER ALT, H, holt, exec, omarchy-shell shell toggle holt.bar
+  bindd = SUPER ALT, H, holt, exec, omarchy-shell shell toggle holt.bar ""
   ```
 
 It reads `holt dash --json` every 60 seconds (every 20 while workers run; Omarchy's settings panel
 changes the interval), and right after `holt wait --notify` reports something. The widget only
-reads: every action opens holt in a terminal, where you see what runs. Colours come from the
-Omarchy theme, so `omarchy theme set` restyles it; text from the board is shown as plain text.
+reads: every action opens holt in a terminal, where you see what runs. Colours, fonts, spacing and
+motion come from Omarchy, so `omarchy theme set` restyles it, `omarchy toggle animations` stills it,
+and right-to-left languages mirror it. Its strings follow Omarchy's language (English ships; add
+`i18n/<code>.json` for more). Text from the board is shown as plain text.
 
 HoltBar's management screens (add accounts, roles, limits, machines) have no widget yet: use
 `holt account …`, `holt machine …` and `holt config …` (see [commands.md](commands.md)).

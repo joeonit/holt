@@ -161,10 +161,16 @@ usage_json_raw() {
     ! { holt_machine_is_local "$m" && [ -r "$lf" ] && [ "$(holt_mtime "$lf")" -ge "$(holt_mtime "$f")" ]; }; then cat "$f"; return; fi
   while IFS= read -r e; do [ -n "$e" ] && envs+=(--env "$e"); done < <(holt_account_env "$acct")
   mkdir -p "$HOLT_STATE_DIR/usage"
-  if agent_call "$m" usage "$acct" ${envs[@]+"${envs[@]}"} >"$f.tmp" 2>/dev/null && [ -s "$f.tmp" ]; then
-    mv "$f.tmp" "$f"; cat "$f"
+  # A temp file per process: several holt runs at once (the Omarchy bar starts one per monitor)
+  # shared one, and one run's mv took it from under the others, which then said "unreachable".
+  local tmp="$f.tmp.$$"
+  if agent_call "$m" usage "$acct" ${envs[@]+"${envs[@]}"} >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    mv "$tmp" "$f"; cat "$f"
   else
-    rm -f "$f.tmp"; jq -cn --arg a "$acct" --arg m "$m" '{account:$a, five_hour:null, seven_day:null, source:("unreachable: " + $m)}'
+    rm -f "$tmp"
+    # Better the last reading than none.
+    if [ -s "$f" ]; then cat "$f"; return; fi
+    jq -cn --arg a "$acct" --arg m "$m" '{account:$a, five_hour:null, seven_day:null, source:("unreachable: " + $m)}'
   fi
 }
 

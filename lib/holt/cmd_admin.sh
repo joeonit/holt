@@ -86,11 +86,13 @@ cmd_install() {
 
 # Omarchy: the holt bar widget (linux/omarchy/holt.bar), the Linux counterpart of HoltBar.
 # Copied, not linked: the shell resolves a link to its real path and its file watcher doesn't follow
-# links, so a linked plugin never reloads. A copy in ~/.config/omarchy/plugins reloads the moment
-# `holt install` rewrites it (run it after `git pull`).
+# links, so a linked plugin never reloads. Even a copy's live reload can keep the old code running
+# (seen on Omarchy 3.x: the panel kept its old look until the shell restarted), so when `holt install`
+# replaces a changed widget it restarts the shell, which takes a second (run it after `git pull`).
 OMARCHY_PLUGIN_ID=holt.bar
 install_omarchy_bar() { # nobar
   local src="$HOLT_HOME/linux/omarchy/$OMARCHY_PLUGIN_ID" dst="$HOME/.config/omarchy/plugins/$OMARCHY_PLUGIN_ID"
+  local updated=0
   [ -d "$src" ] || return 0
   mkdir -p "${dst%/*}"
   if [ -L "$dst" ]; then rm -f "$dst"   # an older holt linked it
@@ -99,7 +101,11 @@ install_omarchy_bar() { # nobar
   fi
   if diff -rq "$src" "$dst" >/dev/null 2>&1; then echo "  Omarchy bar widget: $dst up to date"
   else
-    mkdir -p "$dst" && cp -R "$src/." "$dst/" && echo "  Omarchy bar widget: installed $dst"
+    [ -d "$dst" ] && updated=1
+    rm -rf "$dst" && mkdir -p "$dst" && cp -R "$src/." "$dst/" && echo "  Omarchy bar widget: installed $dst"
+    if [ "$updated" = 1 ] && command -v omarchy-restart-shell >/dev/null && omarchy-shell shell ping >/dev/null 2>&1; then
+      omarchy-restart-shell >/dev/null 2>&1 && echo "  Omarchy bar widget: restarted the shell so the new widget loads"
+    fi
   fi
   if [ "$1" = 1 ]; then echo "  put it on the bar with:  omarchy bar put $OMARCHY_PLUGIN_ID --section right"; return 0; fi
   # `put` leaves a widget that is already on the bar where it is. A plugin linked a moment ago may

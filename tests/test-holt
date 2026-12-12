@@ -283,6 +283,18 @@ slr 3 $((r5 + 18000)) 20 "$r7" >/dev/null   # the 5-hour window has reset
 slr 90 $((now - 60)) 20 "$r7" >/dev/null   # a reading from a window that has already ended
 [ "$(lv)" = "3 20" ] && ok "a reading from an ended window is ignored" || no "ended window: $(lv)"
 
+echo "== usage read by several holt runs at once (the Omarchy bar runs one per monitor)"
+cdir="$HOME/.local/state/holt/usage"; [ -d "$cdir" ] || cdir=$(dirname "$(find "$HOME" -path '*holt/usage/*.json' 2>/dev/null | head -1)")
+bad=0
+for round in 1 2 3; do
+  touch -d '1 hour ago' "$cdir"/*.json 2>/dev/null
+  for i in 1 2 3 4; do (holt usage codex:main --refresh --json >"$HOME/conc.$i" 2>&1) & done; wait
+  for i in 1 2 3 4; do jq -e '.five_hour != null' "$HOME/conc.$i" >/dev/null 2>&1 || bad=$((bad + 1)); done
+done
+[ "$bad" = 0 ] && ok "no run comes back 'unreachable' when four read at once" || no "$bad of 12 concurrent reads had no usage: $(cat "$HOME/conc.1")"
+ls "$cdir" | grep -q '\.tmp' && no "temp files left behind: $(ls "$cdir")" || ok "no temp files left behind"
+rm -f "$HOME"/conc.*
+
 echo "== Omarchy: bar widget, notifications (stub omarchy, omarchy-shell)"
 pdir="$HOME/.config/omarchy/plugins/holt.bar"
 out=$(holt install --no-plugin 2>&1)
@@ -292,8 +304,14 @@ mkdir -p "$HOME/.config/omarchy"
 out=$(holt install --no-plugin 2>&1)
 diff -rq "$root/linux/omarchy/holt.bar" "$pdir" >/dev/null 2>&1 && [ ! -L "$pdir" ] && ok "install copies the holt.bar plugin (a link never reloads)" || no "plugin copy: $(ls -la "$pdir" 2>&1) / $out"
 grep -qx 'omarchy bar put holt.bar --section right' "$STUB_LOG" && ok "install puts holt.bar on the bar" || no "bar put: $(cat "$STUB_LOG")"
+grep -q 'omarchy-restart-shell' "$STUB_LOG" && no "a first install restarted the shell" || ok "a first install doesn't restart the shell"
 : >"$STUB_LOG"; holt install --no-plugin --no-bar >/dev/null 2>&1
 grep -q 'bar put' "$STUB_LOG" && no "--no-bar still put it on the bar" || ok "--no-bar installs but leaves the bar layout alone"
+grep -q 'omarchy-restart-shell' "$STUB_LOG" && no "an unchanged widget restarted the shell" || ok "an unchanged widget leaves the shell alone"
+echo "// changed" >>"$pdir/BarWidget.qml"; echo stale >"$pdir/old-file.qml"; : >"$STUB_LOG"
+holt install --no-plugin --no-bar >/dev/null 2>&1
+diff -rq "$root/linux/omarchy/holt.bar" "$pdir" >/dev/null 2>&1 && ok "a changed widget is replaced, old files removed" || no "update: $(diff -rq "$root/linux/omarchy/holt.bar" "$pdir" 2>&1)"
+grep -qx 'omarchy-restart-shell' "$STUB_LOG" && ok "and the shell restarts so the new code loads" || no "restart: $(cat "$STUB_LOG")"
 out=$(holt doctor 2>&1); has "$out" "bar widget holt.bar matches this holt" && ok "doctor checks the bar widget" || no "doctor bar: $(printf '%s\n' "$out" | grep -A3 Omarchy)"
 rm -rf "$pdir"; ln -s "$root/linux/omarchy/holt.bar" "$pdir"; holt install --no-plugin >/dev/null 2>&1
 check "an old link is replaced by a copy" bash -c "[ ! -L '$pdir' ] && [ -f '$pdir/BarWidget.qml' ]"

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Stub `omarchy-restart-shell` for holt's tests: logs the call, never restarts the real shell.
+[ -n "${STUB_LOG:-}" ] && printf 'omarchy-restart-shell\n' >>"$STUB_LOG"
+exit 0

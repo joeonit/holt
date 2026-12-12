@@ -1,22 +1,28 @@
 // holt in the Omarchy bar: the Linux counterpart of HoltBar (macOS).
 //
-// The bar shows the holt hexagon, the number of running workers and the number of tasks that need
-// you (in the urgent colour). Clicking opens a card with what needs you, what is running, every
-// account's 5-hour and weekly usage, and the machines. Everything comes from `holt dash --json`;
-// actions open holt in Omarchy's floating terminal, so nothing runs behind your back.
+// The bar shows the holt hexagon with the number of running workers and of tasks that need you
+// (the icon turns urgent when something needs you). Clicking opens holt's panel, built from the
+// same parts as Omarchy's Wi-Fi, Bluetooth and audio panels (Panel, KeyboardPanel, PanelHero,
+// CursorSurface rows), so it opens, closes, morphs into its neighbours (Tab) and takes the
+// keyboard the way they do. Everything comes from `holt dash --json`; actions open holt in
+// Omarchy's floating terminal, so nothing runs behind your back.
 //
-// Colours come from the Omarchy theme (accent, warning, urgent, muted), so `omarchy theme set`
-// restyles it live. All text from holt is shown as plain text.
+// Keys in the panel: ↑/↓ (j/k) move, Enter opens, r refreshes, d opens the dashboard, Esc closes,
+// Tab moves to the next panel on the bar. Colours, fonts, spacing and motion come from the Omarchy
+// theme, the language from Setup > Region. All text from holt is shown as plain text.
 import QtQuick
+import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 
-BarWidget {
+Panel {
   id: root
   moduleName: "holt.bar"
+  ipcTarget: "holt.bar"
+  manageIpc: false
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -24,7 +30,6 @@ BarWidget {
   property var dash: null
   property string lastError: ""
   property bool missing: false
-  property bool popupOpen: false
   property bool loadedOnce: false
   property var seenAttention: ({})
 
@@ -35,20 +40,89 @@ BarWidget {
   readonly property var jobs: dash && dash.jobs ? dash.jobs.filter(j => j.state === "working").slice(0, 8) : []
   readonly property var accounts: dash && dash.accounts ? dash.accounts.slice(0, 12) : []
   readonly property var machines: dash && dash.machines ? dash.machines.slice(0, 6) : []
+  readonly property bool showMachines: machines.length > 1 || (machines.length === 1 && !machines[0].reachable)
   readonly property int warnAmber: dash && dash.config ? (Number(dash.config.warn_amber) || 50) : 50
   readonly property int warnRed: dash && dash.config ? (Number(dash.config.warn_red) || 80) : 80
 
-  // open/close/opened let the shell route `omarchy-shell shell toggle holt.bar ""` (a hotkey) to the
-  // copy on the focused monitor.
-  readonly property bool opened: popupOpen
-  function open() { popupOpen = true; refresh() }
-  function close() { popupOpen = false }
-  function toggle() { if (popupOpen) close(); else open() }
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
+  readonly property color dim: Qt.darker(foreground, 1.4)
+  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property string hexagon: "\u{F06E1}"
 
-  // omarchy-shell holt.bar refresh: every monitor's copy re-reads holt now (holt wait --notify runs it).
+  // ---------- keyboard cursor ----------
+  // One flat list of what the cursor can land on: tasks that need you, running workers, then the
+  // two actions at the bottom. The mouse moves the same cursor, so only one row is ever lit.
+  property bool cursorActive: false
+  property int cursorIndex: 0
+  readonly property var targets: {
+    const t = []
+    for (let i = 0; i < attention.length; i++) t.push("att:" + i)
+    for (let i = 0; i < jobs.length; i++) t.push("job:" + i)
+    t.push("act:dash", "act:refresh")
+    return t
+  }
+  readonly property string cursorKey: cursorActive ? (targets[Math.max(0, Math.min(cursorIndex, targets.length - 1))] || "") : ""
+
+  function setCursor(key) {
+    const i = targets.indexOf(key)
+    if (i < 0) return
+    cursorActive = true
+    cursorIndex = i
+  }
+  function moveCursor(dy) {
+    cursorIndex = Math.max(0, Math.min(targets.length - 1, cursorIndex + dy))
+    scrollCursorIntoView()
+  }
+  function activate(key) {
+    if (key.indexOf("att:") === 0) openTerminal(resultCommand(attention[Number(key.slice(4))] || {}))
+    else if (key.indexOf("job:") === 0) openTerminal(root.holtBin + " dash")
+    else if (key === "act:dash") openTerminal(root.holtBin + " dash")
+    else if (key === "act:refresh") refresh()
+  }
+  function scrollCursorIntoView() {
+    const c = panel.loadedContent
+    if (!c || !c.panelFlick) return
+    Qt.callLater(function() {
+      const item = c.rowFor(root.cursorKey)
+      const flick = c.panelFlick
+      if (!item) return
+      const margin = Style.space(6)
+      const top = item.mapToItem(flick.contentItem, 0, 0).y
+      const bottom = top + item.height
+      const maxY = Math.max(0, flick.contentHeight - flick.height)
+      if (top < flick.contentY + margin) flick.contentY = Math.max(0, top - margin)
+      else if (bottom > flick.contentY + flick.height - margin) flick.contentY = Math.min(maxY, bottom + margin - flick.height)
+    })
+  }
+
+  onOpenedChanged: if (opened) {
+    cursorActive = false
+    cursorIndex = 0
+    refresh()
+    if (panel.loadedContent && panel.loadedContent.panelFlick) panel.loadedContent.panelFlick.contentY = 0
+    Qt.callLater(function() { if (panel.loadedContent) panel.loadedContent.forceActiveFocus() })
+  }
+  onTargetsChanged: if (cursorIndex >= targets.length) cursorIndex = Math.max(0, targets.length - 1)
+
+  // `omarchy-shell shell toggle holt.bar` (a hotkey) opens the copy on the focused monitor through
+  // open/close/opened; `omarchy-shell holt.bar refresh` re-reads holt on every monitor (holt wait
+  // --notify runs it).
   ShellIpc {
-    target: "holt.bar"
+    target: root.ipcTarget
+    function open(): void { root.open() }
+    function close(): void { root.close() }
+    function show(): void { root.open() }
+    function hide(): void { root.close() }
+    function toggle(): void { root.toggle() }
     function refresh(): void { root.broadcast("refresh") }
+  }
+
+  // Run `method` on this widget's copy on every monitor.
+  function broadcast(method) {
+    const items = bar && typeof bar.moduleWidgets === "function" ? bar.moduleWidgets(moduleName) : [root]
+    for (let i = 0; i < items.length; i++) {
+      if (items[i] && typeof items[i][method] === "function") items[i][method]()
+    }
   }
 
   // ---------- data ----------
@@ -76,7 +150,7 @@ BarWidget {
       now[key] = true
       if (loadedOnce && !seenAttention[key]) {
         const cmd = resultCommand(t)
-        const args = ["omarchy-notification-send", "-g", "\u{F06E1}",
+        const args = ["omarchy-notification-send", "-g", root.hexagon,
                       strings.t("notify.title").arg(clean(t.id)),
                       clean(String(t.status).toUpperCase() + " · " + (t.title || "") + " · " + (t.repo || ""))]
         if (cmd !== "") args.push("--exec", "omarchy-launch-floating-terminal-with-presentation", cmd)
@@ -89,12 +163,12 @@ BarWidget {
 
   // ---------- helpers ----------
   function clean(s) { return String(s === undefined || s === null ? "" : s).replace(/[<>&\u0000-\u001f]/g, " ").slice(0, 200) }
-  function pct(v) { return (v === null || v === undefined || isNaN(Number(v))) ? "?" : Math.round(Number(v)) + "%" }
+  function pct(v) { return (v === null || v === undefined || isNaN(Number(v))) ? "?" : Commons.I18n.formatNumber(Math.round(Number(v))) + "%" }
   function levelColor(v) {
-    if (v === null || v === undefined || isNaN(Number(v))) return Commons.Color.muted
+    if (v === null || v === undefined || isNaN(Number(v))) return root.dim
     if (Number(v) >= warnRed) return Commons.Color.urgent
     if (Number(v) >= warnAmber) return Commons.Color.warning
-    return Commons.Color.popups.text
+    return root.foreground
   }
   // Only plain task ids and plain absolute paths reach the terminal's shell command.
   function safeId(s) { return /^t[0-9]{1,4}$/.test(String(s)) }
@@ -125,7 +199,7 @@ BarWidget {
   Process { id: notifyProc }
 
   Timer {
-    interval: root.running > 0 ? 20000 : Math.max(15, Number(root.setting("refreshIntervalSec", 60)) || 60) * 1000
+    interval: root.running > 0 || root.opened ? 20000 : Math.max(15, Number(root.setting("refreshIntervalSec", 60)) || 60) * 1000
     running: true
     repeat: true
     triggeredOnStart: true
@@ -135,16 +209,17 @@ BarWidget {
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   // ---------- the bar ----------
-  WidgetButton {
+  BarIconButton {
     id: button
     anchors.fill: parent
     bar: root.bar
+    text: root.hexagon
+    labelText: (root.running > 0 ? "\u{F040C}" + Commons.I18n.formatNumber(root.running) : "")
+               + (root.running > 0 && root.attentionCount > 0 ? " " : "")
+               + (root.attentionCount > 0 ? "\u{F0028}" + Commons.I18n.formatNumber(root.attentionCount) : "")
     active: root.attentionCount > 0
     dimmed: root.missing
-    text: "\u{F06E1}"
-          + (root.running > 0 ? "  \u{F040C} " + root.running : "")
-          + (root.attentionCount > 0 ? "  \u{F0028} " + root.attentionCount : "")
-    tooltipText: root.missing ? strings.t("tooltip.missing")
+    tooltipText: root.opened ? "" : root.missing ? strings.t("tooltip.missing")
                  : (root.running + root.attentionCount === 0 ? strings.t("tooltip.idle")
                     : strings.t("tooltip.busy").arg(root.running).arg(root.attentionCount))
     onPressed: function(mouseButton) {
@@ -154,174 +229,351 @@ BarWidget {
     }
   }
 
-  // ---------- the card ----------
+  // ---------- the panel ----------
   component Label: Text {
     textFormat: Text.PlainText
-    color: Commons.Color.popups.text
-    font.family: Style.font.family
+    color: root.foreground
+    font.family: root.fontFamily
     font.pixelSize: Style.font.body
     elide: Text.ElideRight
   }
-  component Section: Label {
+  component Meta: Label {
+    color: root.dim
     font.pixelSize: Style.font.caption
-    font.bold: true
-    color: Commons.Color.accent
-    topPadding: Style.space(6)
   }
-  component Dim: Label {
-    font.pixelSize: Style.font.bodySmall
-    opacity: 0.7
-  }
-  // A usage meter: thin track, fill in the level's colour.
+  // A usage meter: thin track, fill in the level's colour, as the dropbox panel draws its bar.
   component Meter: Item {
     property var value: null
-    implicitWidth: Style.space(44)
-    implicitHeight: Style.space(4)
+    implicitWidth: Style.space(52)
+    implicitHeight: Math.max(Style.space(4), Math.round(Style.spacing.controlHeight * 0.14))
     Rectangle {
       anchors.fill: parent
       radius: height / 2
-      color: Commons.Color.popups.text
-      opacity: 0.15
+      color: Qt.alpha(root.foreground, 0.15)
     }
     Rectangle {
       height: parent.height
       radius: height / 2
       width: (value === null || value === undefined || isNaN(Number(value))) ? 0
-             : parent.width * Math.max(0, Math.min(100, Number(value))) / 100
+             : Math.max(value > 0 ? parent.height : 0, parent.width * Math.max(0, Math.min(100, Number(value))) / 100)
       color: root.levelColor(value)
-      Behavior on width { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+      Behavior on width { NumberAnimation { duration: Style.duration(160); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+    }
+  }
+  // A row the cursor can land on: glyph, title, one line of detail.
+  component TaskRow: CursorSurface {
+    id: taskRow
+    property string key: ""
+    property string glyph: ""
+    property color glyphColor: root.foreground
+    property string title: ""
+    property string detail: ""
+    property string detail2: ""
+    hasCursor: root.cursorKey === key
+    foreground: root.foreground
+    implicitHeight: rowCol.implicitHeight + Style.spacing.rowPaddingX
+
+    MouseArea {
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onEntered: root.setCursor(taskRow.key)
+      onClicked: root.activate(taskRow.key)
+    }
+    Label {
+      id: rowGlyph
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(10)
+      anchors.verticalCenter: parent.verticalCenter
+      text: taskRow.glyph
+      color: taskRow.glyphColor
+      font.pixelSize: Style.font.icon
+      elide: Text.ElideNone
+    }
+    Column {
+      id: rowCol
+      anchors.left: rowGlyph.right
+      anchors.leftMargin: Style.space(10)
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(10)
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(1)
+      Label { width: parent.width; text: taskRow.title }
+      Meta { width: parent.width; text: taskRow.detail; visible: text !== "" }
+      Meta { width: parent.width; text: taskRow.detail2; visible: text !== "" }
     }
   }
 
-  PopupCard {
-    id: popup
-    anchorItem: root
-    bar: root.bar
+  KeyboardPanel {
+    id: panel
+    anchorItem: button
     owner: root
-    open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(380))
-    contentHeight: popup.fittedContentHeight(column.implicitHeight)
+    bar: root.bar
+    open: root.opened
+    focusTarget: panel.loadedContent
+    contentWidth: panel.fittedContentWidth(Style.space(400))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight, Style.space(600))
 
-    Column {
-      id: column
-      width: parent.width
-      spacing: Style.space(4)
-
-      Label { text: strings.t("title"); font.pixelSize: Style.font.title; font.bold: true }
-      Dim {
-          width: parent.width
-          text: root.missing ? strings.t("tooltip.missing")
-                : root.lastError !== "" ? strings.t("error").arg(root.lastError)
-                : strings.t("summary").arg(root.summary.accounts || 0).arg(root.running).arg(root.attentionCount)
+    content: PanelKeyCatcher {
+      id: keyCatcher
+      property alias panelFlick: panelFlick
+      function rowFor(key) {
+        if (key.indexOf("att:") === 0) return attRepeater.itemAt(Number(key.slice(4)))
+        if (key.indexOf("job:") === 0) return jobRepeater.itemAt(Number(key.slice(4)))
+        if (key === "act:dash" || key === "act:refresh") return actions
+        return null
+      }
+      implicitHeight: column.implicitHeight
+      anchors.fill: parent
+      onMoveRequested: function(dx, dy) {
+        if (!root.cursorActive) { root.cursorActive = true; root.scrollCursorIntoView(); return }
+        if (dy !== 0) root.moveCursor(dy)
+        else if (dx !== 0 && root.cursorKey.indexOf("act:") === 0) root.setCursor(dx > 0 ? "act:refresh" : "act:dash")
+      }
+      onActivateRequested: if (root.cursorActive) root.activate(root.cursorKey)
+      onCloseRequested: root.close()
+      onTabRequested: function(direction) { root.switchPanel(direction) }
+      onTextKey: function(t) {
+        if (t === "r" || t === "R") root.refresh()
+        else if (t === "d" || t === "D") root.openTerminal(root.holtBin + " dash")
       }
 
-      // Needs you
-      Section { text: strings.t("section.attention"); visible: root.attention.length > 0 }
-      Repeater {
-        model: root.attention
-        delegate: Item {
-          required property var modelData
-          width: column.width
-          height: attCol.implicitHeight + Style.space(4)
-          Rectangle {
-            anchors.fill: parent
-            radius: Style.space(4)
-            color: Commons.Color.popups.text
-            opacity: attMouse.containsMouse ? 0.08 : 0
-          }
-          Column {
-            id: attCol
-            x: Style.space(4); y: Style.space(2)
-            width: parent.width - Style.space(8)
-            Label {
-              width: parent.width
-              text: root.clean(modelData.id) + "  " + root.clean(String(modelData.status).toUpperCase()) + "  " + root.clean(modelData.title)
-              color: modelData.status === "review" ? Commons.Color.accent : Commons.Color.warning
-            }
-            Dim { width: parent.width; text: root.clean(modelData.repo) + " · " + root.clean(modelData.account) }
-          }
-          MouseArea {
-            id: attMouse
-            anchors.fill: parent
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.openTerminal(root.resultCommand(modelData))
-          }
-        }
-      }
+      Flickable {
+        id: panelFlick
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: column.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        interactive: contentHeight > height
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-      // Running
-      Section { text: strings.t("section.running") }
-      Dim { text: strings.t("nothing"); visible: root.jobs.length === 0 }
-      Repeater {
-        model: root.jobs
-        delegate: Column {
-          required property var modelData
-          width: column.width
-          Label { width: parent.width; text: root.clean(modelData.task) + "  " + root.clean(modelData.title) }
-          Dim {
+        Column {
+          id: column
+          width: panelFlick.width
+          spacing: Style.space(14)
+
+          // ---------- hero: hexagon · holt · summary ----------
+          PanelHero {
             width: parent.width
-            text: root.clean(modelData.repo) + " · " + root.clean(modelData.account) + " @ " + root.clean(modelData.machine)
-                  + (modelData.model ? " · " + root.clean(modelData.model) : "")
+            title: strings.t("title")
+            meta: root.missing ? strings.t("tooltip.missing")
+                  : root.lastError !== "" ? strings.t("error").arg(root.lastError)
+                  : strings.t("summary").arg(root.summary.accounts || 0).arg(root.running).arg(root.attentionCount)
+            detail: root.dash && root.dash.version ? "v" + root.clean(root.dash.version) : ""
+            foreground: root.foreground
+            fontFamily: root.fontFamily
+            iconOpacity: root.missing ? 0.5 : 1.0
+            iconComponent: Component {
+              Label {
+                text: root.hexagon
+                color: root.attentionCount > 0 ? Commons.Color.urgent : root.foreground
+                font.pixelSize: Style.font.display
+                elide: Text.ElideNone
+              }
+            }
           }
-          Dim { width: parent.width; text: modelData.activity ? root.clean(modelData.activity) : strings.t("starting") }
-        }
-      }
 
-      // Accounts
-      Section { text: strings.t("section.accounts") }
-      Repeater {
-        model: root.accounts
-        delegate: Row {
-          required property var modelData
-          readonly property bool out: modelData.signed_in === false
-          width: column.width
-          spacing: Style.space(6)
-          Label {
-            width: Style.space(96)
-            text: root.clean(modelData.account)
-            font.bold: modelData.default === true
-            color: modelData.level === "limit" ? Commons.Color.urgent : Commons.Color.popups.text
-          }
-          Dim { width: Style.space(44); text: modelData.role === "both" ? "" : root.clean(modelData.role) }
-          Dim {
-            visible: out || (modelData.five_hour === null && modelData.seven_day === null)
-            text: out ? strings.t("signedOut") : strings.t("unknown")
-            color: out ? Commons.Color.urgent : Commons.Color.popups.text
-          }
-          Row {
-            visible: !out && !(modelData.five_hour === null && modelData.seven_day === null)
+          // ---------- needs you ----------
+          PanelSeparator { foreground: root.foreground; visible: root.attention.length > 0 }
+          Column {
+            visible: root.attention.length > 0
+            width: parent.width
             spacing: Style.space(4)
-            Dim { text: "5h"; anchors.verticalCenter: parent.verticalCenter }
-            Meter { value: modelData.five_hour; anchors.verticalCenter: parent.verticalCenter }
-            Label { width: Style.space(34); text: root.pct(modelData.five_hour); color: root.levelColor(modelData.five_hour); horizontalAlignment: Text.AlignRight }
-            Dim { text: "7d"; anchors.verticalCenter: parent.verticalCenter }
-            Meter { value: modelData.seven_day; anchors.verticalCenter: parent.verticalCenter }
-            Label { width: Style.space(34); text: root.pct(modelData.seven_day); color: root.levelColor(modelData.seven_day); horizontalAlignment: Text.AlignRight }
+            PanelSectionHeader {
+              text: strings.t("section.attention")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bottomPadding: Style.space(6)
+            }
+            Repeater {
+              id: attRepeater
+              model: root.attention
+              TaskRow {
+                required property var modelData
+                required property int index
+                width: parent.width
+                key: "att:" + index
+                glyph: modelData.status === "review" ? "\u{F012C}" : "\u{F0028}"
+                glyphColor: modelData.status === "review" ? Commons.Color.accent : Commons.Color.warning
+                title: root.clean(modelData.id) + "  " + root.clean(modelData.title)
+                detail: root.clean(String(modelData.status).toUpperCase()) + " · " + root.clean(modelData.repo) + " · " + root.clean(modelData.account)
+              }
+            }
+          }
+
+          // ---------- running ----------
+          PanelSeparator { foreground: root.foreground }
+          Column {
+            width: parent.width
+            spacing: Style.space(4)
+            PanelSectionHeader {
+              text: strings.t("section.running")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bottomPadding: Style.space(6)
+            }
+            Meta {
+              visible: root.jobs.length === 0
+              width: parent.width
+              text: strings.t("nothing")
+              font.pixelSize: Style.font.body
+              horizontalAlignment: Text.AlignHCenter
+            }
+            Repeater {
+              id: jobRepeater
+              model: root.jobs
+              TaskRow {
+                required property var modelData
+                required property int index
+                width: parent.width
+                key: "job:" + index
+                glyph: "\u{F040C}"
+                title: root.clean(modelData.task) + "  " + root.clean(modelData.title)
+                detail: root.clean(modelData.repo) + " · " + root.clean(modelData.account) + " @ " + root.clean(modelData.machine)
+                        + (modelData.model ? " · " + root.clean(modelData.model) : "")
+                detail2: modelData.activity ? root.clean(modelData.activity) : strings.t("starting")
+              }
+            }
+          }
+
+          // ---------- accounts ----------
+          PanelSeparator { foreground: root.foreground }
+          Column {
+            width: parent.width
+            spacing: Style.space(8)
+            PanelSectionHeader {
+              text: strings.t("section.accounts")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bottomPadding: Style.space(2)
+            }
+            Repeater {
+              model: root.accounts
+              Item {
+                id: acctRow
+                required property var modelData
+                readonly property bool out: modelData.signed_in === false
+                readonly property bool noUsage: modelData.five_hour === null && modelData.seven_day === null
+                width: parent.width
+                implicitHeight: Math.max(acctName.implicitHeight, meters.implicitHeight)
+
+                Column {
+                  id: acctName
+                  anchors.left: parent.left
+                  anchors.right: meters.left
+                  anchors.rightMargin: Style.space(10)
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(1)
+                  Label {
+                    width: parent.width
+                    text: root.clean(acctRow.modelData.account)
+                    font.bold: acctRow.modelData.default === true
+                    color: acctRow.modelData.level === "limit" ? Commons.Color.urgent : root.foreground
+                  }
+                  Meta {
+                    width: parent.width
+                    text: [acctRow.modelData.role === "both" ? "" : root.clean(acctRow.modelData.role),
+                           acctRow.modelData.default === true ? strings.t("default") : "",
+                           root.clean(acctRow.modelData.email)].filter(s => s !== "").join(" · ")
+                    visible: text !== ""
+                  }
+                }
+
+                Row {
+                  id: meters
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(6)
+                  Meta {
+                    visible: acctRow.out || acctRow.noUsage
+                    text: acctRow.out ? strings.t("signedOut") : strings.t("unknown")
+                    color: acctRow.out ? Commons.Color.urgent : root.dim
+                    font.pixelSize: Style.font.bodySmall
+                  }
+                  Repeater {
+                    model: acctRow.out || acctRow.noUsage ? [] : [["5h", acctRow.modelData.five_hour], ["7d", acctRow.modelData.seven_day]]
+                    Row {
+                      required property var modelData
+                      spacing: Style.space(4)
+                      Meta { text: modelData[0]; anchors.verticalCenter: parent.verticalCenter }
+                      Meter { value: modelData[1]; anchors.verticalCenter: parent.verticalCenter }
+                      Label {
+                        width: Style.space(38)
+                        text: root.pct(modelData[1])
+                        color: root.levelColor(modelData[1])
+                        font.pixelSize: Style.font.bodySmall
+                        horizontalAlignment: Text.AlignRight
+                        anchors.verticalCenter: parent.verticalCenter
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // ---------- machines (only when there is more than this one, or it is down) ----------
+          PanelSeparator { foreground: root.foreground; visible: root.showMachines }
+          Column {
+            visible: root.showMachines
+            width: parent.width
+            spacing: Style.space(4)
+            PanelSectionHeader {
+              text: strings.t("section.machines")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bottomPadding: Style.space(6)
+            }
+            Repeater {
+              model: root.showMachines ? root.machines : []
+              Label {
+                required property var modelData
+                width: parent.width
+                font.pixelSize: Style.font.bodySmall
+                color: modelData.reachable ? root.foreground : Commons.Color.urgent
+                text: modelData.reachable
+                      ? strings.t("machine.up").arg(root.clean(modelData.name)).arg(modelData.running || 0).arg(modelData.slots || 0)
+                          .arg(Commons.I18n.formatNumber((Number(modelData.mem_free_mb) || 0) / 1024, 1))
+                      : strings.t("machine.down").arg(root.clean(modelData.name))
+              }
+            }
+          }
+
+          // ---------- actions ----------
+          PanelSeparator { foreground: root.foreground }
+          Row {
+            id: actions
+            width: parent.width
+            spacing: Style.space(8)
+            Button {
+              width: (parent.width - parent.spacing) / 2
+              text: strings.t("action.dash")
+              iconText: "\u{F056E}"
+              bordered: true
+              hasCursor: root.cursorKey === "act:dash"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              tooltipText: strings.t("hint.dash")
+              onHovered: function(on) { if (on) root.setCursor("act:dash") }
+              onClicked: root.activate("act:dash")
+            }
+            Button {
+              width: (parent.width - parent.spacing) / 2
+              text: strings.t("action.refresh")
+              iconText: "\u{F0450}"
+              iconSpinning: dashProc.running
+              bordered: true
+              hasCursor: root.cursorKey === "act:refresh"
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              tooltipText: strings.t("hint.refresh")
+              onHovered: function(on) { if (on) root.setCursor("act:refresh") }
+              onClicked: root.activate("act:refresh")
+            }
           }
         }
-      }
-
-      // Machines
-      Section { text: strings.t("section.machines"); visible: root.machines.length > 1 || (root.machines.length === 1 && !root.machines[0].reachable) }
-      Repeater {
-        model: (root.machines.length > 1 || (root.machines.length === 1 && !root.machines[0].reachable)) ? root.machines : []
-        delegate: Dim {
-          required property var modelData
-          width: column.width
-          color: modelData.reachable ? Commons.Color.popups.text : Commons.Color.urgent
-          text: modelData.reachable
-                ? strings.t("machine.up").arg(root.clean(modelData.name)).arg(modelData.running || 0).arg(modelData.slots || 0)
-                    .arg(Commons.I18n.formatNumber((Number(modelData.mem_free_mb) || 0) / 1024, 1))
-                : strings.t("machine.down").arg(root.clean(modelData.name))
-        }
-      }
-
-      Item { width: 1; height: Style.space(4) }
-      Row {
-        spacing: Style.space(6)
-        Button { text: strings.t("action.dash"); bordered: true; onClicked: root.openTerminal(root.holtBin + " dash") }
-        Button { text: strings.t("action.refresh"); bordered: true; onClicked: root.refresh() }
       }
     }
   }
