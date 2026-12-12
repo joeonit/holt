@@ -42,12 +42,15 @@ reload can keep running the old widget code.
   dashboard, Esc closes, Tab / Shift+Tab move to the next panel on the bar (and back).
 - **Right-click**: refresh now. **Middle-click**: `holt dash` in the floating terminal.
 - **A notification** when a task newly needs you; clicking it opens that task's result.
-- **A hotkey**: `omarchy-shell shell toggle holt.bar ""` opens the panel on the focused monitor, for
-  example in `~/.config/hypr/bindings.conf`:
+- **A hotkey** opens the panel on the focused monitor. In Omarchy 4 (Lua config), add to
+  `~/.config/hypr/bindings.lua` (SUPER + ALT + H is free in Omarchy's defaults):
 
+  ```lua
+  o.bind("SUPER + ALT + H", "holt panel", { panel = "holt.bar" })
   ```
-  bindd = SUPER ALT, H, holt, exec, omarchy-shell shell toggle holt.bar ""
-  ```
+
+  Then check it with `hyprctl reload && hyprctl configerrors`. From a script or an older `.conf`
+  setup, the command is `omarchy-shell shell toggle holt.bar ""`.
 
 It reads `holt dash --json` every 60 seconds (every 20 while workers run; Omarchy's settings panel
 changes the interval), and right after `holt wait --notify` reports something. The widget only
