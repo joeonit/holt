@@ -33,7 +33,10 @@ reload can keep running the old widget code.
   Bluetooth and audio panels, so it looks, opens and closes like them. It has a header (holt, how
   many accounts, running and waiting, the holt version) and these sections:
   - **Needs you**: click a task to open its result and board entry in Omarchy's floating terminal.
-  - **Running**: task, account @ machine, model, latest action.
+  - **Running**: holt's workers (tasks started with `holt spawn`): task, account @ machine, model,
+    latest action.
+  - **Sessions**: the agent sessions you run yourself (Claude Code today), working or idle, and in
+    which folder. Antigravity and Codex sessions you open by hand are not tracked yet.
   - **Accounts**: role, default, email, and 5-hour and weekly meters (amber at `warn_amber`, red at
     `warn_red`).
   - **Machines**: shown when there is more than one, or one is unreachable.

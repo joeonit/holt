@@ -38,6 +38,8 @@ Panel {
   readonly property int attentionCount: summary.attention || 0
   readonly property var attention: dash && dash.attention ? dash.attention.slice(0, 8) : []
   readonly property var jobs: dash && dash.jobs ? dash.jobs.filter(j => j.state === "working").slice(0, 8) : []
+  // Interactive agent sessions holt sees (Claude Code today), busy ones first.
+  readonly property var sessions: dash && dash.sessions ? dash.sessions.slice(0, 8) : []
   readonly property var accounts: dash && dash.accounts ? dash.accounts.slice(0, 12) : []
   readonly property var machines: dash && dash.machines ? dash.machines.slice(0, 6) : []
   readonly property bool showMachines: machines.length > 1 || (machines.length === 1 && !machines[0].reachable)
@@ -434,6 +436,61 @@ Panel {
                 detail: root.clean(modelData.repo) + " · " + root.clean(modelData.account) + " @ " + root.clean(modelData.machine)
                         + (modelData.model ? " · " + root.clean(modelData.model) : "")
                 detail2: modelData.activity ? root.clean(modelData.activity) : strings.t("starting")
+              }
+            }
+          }
+
+          // ---------- sessions: agents you run yourself ----------
+          PanelSeparator { foreground: root.foreground; visible: root.sessions.length > 0 }
+          Column {
+            visible: root.sessions.length > 0
+            width: parent.width
+            spacing: Style.space(8)
+            PanelSectionHeader {
+              text: strings.t("section.sessions")
+              foreground: root.foreground
+              fontFamily: root.fontFamily
+              bottomPadding: Style.space(2)
+            }
+            Repeater {
+              model: root.sessions
+              Item {
+                id: sessRow
+                required property var modelData
+                readonly property bool busy: modelData.status === "busy"
+                width: parent.width
+                implicitHeight: sessCol.implicitHeight
+                Label {
+                  id: sessGlyph
+                  anchors.left: parent.left
+                  anchors.leftMargin: Style.space(10)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: sessRow.busy ? "\u{F040C}" : "\u{F03E5}"
+                  color: sessRow.busy ? Commons.Color.accent : root.dim
+                  font.pixelSize: Style.font.icon
+                  elide: Text.ElideNone
+                }
+                Column {
+                  id: sessCol
+                  anchors.left: sessGlyph.right
+                  anchors.leftMargin: Style.space(10)
+                  anchors.right: sessState.left
+                  anchors.rightMargin: Style.space(10)
+                  spacing: Style.space(1)
+                  Label { width: parent.width; text: root.clean(sessRow.modelData.name) || strings.t("session.unnamed") }
+                  Meta {
+                    width: parent.width
+                    text: root.clean(sessRow.modelData.dir) + (root.showMachines ? " @ " + root.clean(sessRow.modelData.machine) : "")
+                  }
+                }
+                Meta {
+                  id: sessState
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: sessRow.busy ? strings.t("session.busy") : strings.t("session.idle")
+                  color: sessRow.busy ? Commons.Color.accent : root.dim
+                  font.pixelSize: Style.font.bodySmall
+                }
               }
             }
           }
