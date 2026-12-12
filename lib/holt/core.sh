@@ -6,6 +6,16 @@ HOLT_VERSION=0.1.0
 
 holt_die() { printf 'holt: %s\n' "$*" >&2; exit 1; }
 holt_warn() { printf 'holt: %s\n' "$*" >&2; }
+# How to install a package on this OS: "brew install jq", "sudo pacman -S jq", ...
+holt_pkg_hint() {
+  if [ "$(uname -s)" = Darwin ]; then echo "brew install $1"
+  elif command -v pacman >/dev/null 2>&1; then echo "sudo pacman -S --needed $1"
+  elif command -v apt-get >/dev/null 2>&1; then echo "sudo apt install $1"
+  elif command -v dnf >/dev/null 2>&1; then echo "sudo dnf install $1"
+  else echo "install $1 with your package manager"; fi
+}
+# Omarchy: its shell (bar plugins) and CLI are there.
+holt_is_omarchy() { command -v omarchy-shell >/dev/null 2>&1 && [ -d "$HOME/.config/omarchy" ]; }
 holt_note() { printf '  %s\n' "$*" >&2; }
 
 # Colours only on a terminal.
@@ -105,18 +115,64 @@ holt_account_machine() {
 # Environment for an account, one KEY=VALUE per line. "-KEY" means unset KEY.
 # Registry entries win; otherwise the conventions: claude:main = unset CLAUDE_CONFIG_DIR,
 # claude:x = ~/.claude-x, codex:main = ~/.codex, codex:x = ~/.codex-x, agy = nothing.
+#
+# Omarchy (Linux) puts wrappers in front of `claude` and `codex` that fill an UNSET
+# CLAUDE_CONFIG_DIR / CODEX_HOME with the account picked in Omarchy's menu, or with the account
+# the calling session runs on (OMARCHY_AGENT_*_HOME, exported to its children). So a lead running
+# on another account would start "main" workers on that account. An empty OMARCHY_AGENT_*_HOME
+# means "main" to those wrappers, and nothing to anything else.
 holt_account_env() {
   local acct=$1 l extra
   l=$(holt_account_line "$acct")
   extra=$(printf '%s' "$l" | awk '{ for (i = 3; i <= NF; i++) print $i }')
   if [ -n "$extra" ]; then printf '%s\n' "$extra"; return; fi
   case $acct in
-    claude:main) echo "-CLAUDE_CONFIG_DIR" ;;
+    claude:main) echo "-CLAUDE_CONFIG_DIR"; echo "OMARCHY_AGENT_CLAUDE_HOME=" ;;
     claude:*) echo "CLAUDE_CONFIG_DIR=~/.claude-${acct#claude:}" ;;
-    codex:main) echo "-CODEX_HOME" ;;
+    codex:main) echo "-CODEX_HOME"; echo "OMARCHY_AGENT_CODEX_HOME=" ;;
     codex:*) echo "CODEX_HOME=~/.codex-${acct#codex:}" ;;
     *) : ;;
   esac
+}
+
+# `claude` as the main account (~/.claude), whatever account the caller runs on (see above).
+holt_claude_main() { env -u CLAUDE_CONFIG_DIR OMARCHY_AGENT_CLAUDE_HOME= claude "$@"; }
+
+# ---------- live usage: the newest numbers seen for an account on this machine ----------
+# Written by `holt statusline` (Claude Code's status line, every refresh) and by holt-agent after
+# each worker turn (Claude's rate_limit_event). One JSON object:
+#   {five_hour, seven_day, five_resets, seven_resets, at (epoch), source}
+holt_live_file() { printf '%s/live/%s.json' "$HOLT_STATE_DIR" "$(printf '%s' "$1" | tr ':' '_')"; }
+holt_live_write() { # account json
+  local f; f=$(holt_live_file "$1")
+  mkdir -p "${f%/*}" && printf '%s\n' "$2" >"$f.$$" && mv "$f.$$" "$f"
+}
+# Merge a new reading into the account's live record, window by window. Every session on an account
+# reports the usage of ITS OWN last API call, so an idle session keeps reporting old, lower numbers;
+# written blindly, sessions on one account overwrite each other every 30 s and the number bounces.
+# Within one window usage only grows, so: same window (resets within 5 min of each other) -> the
+# higher number; a later reset -> a new window, the new reading; an older or already-past reset ->
+# keep what is there.
+holt_live_merge() { # account json
+  local f old new
+  f=$(holt_live_file "$1")
+  old=$(cat "$f" 2>/dev/null); [ -n "$old" ] || old=null
+  new=$(jq -cn --argjson o "$old" --argjson n "$2" --argjson now "$(holt_epoch)" '
+    def ep: if type == "number" then (if . > 1e11 then . / 1000 else . end)
+            elif type == "string" then (try (sub("\\.[0-9]+"; "") | fromdateiso8601) catch null) else null end;
+    def pick(v; r):
+      ($o[v] // null) as $ov | ($o[r] // null) as $or | ($n[v] // null) as $nv | ($n[r] // null) as $nr
+      | ($or | ep) as $oe | ($nr | ep) as $ne
+      | if $nv == null then [$ov, $or]
+        elif $ov == null or $oe == null or $oe < $now then (if $ne != null and $ne < $now then [$ov, $or] else [$nv, $nr] end)
+        elif $ne == null then [([$ov, $nv] | max), $or]
+        elif $ne > $oe + 300 then [$nv, $nr]
+        elif $ne < $oe - 300 then [$ov, $or]
+        else [([$ov, $nv] | max), $or] end;
+    if $o == null then $n
+    else pick("five_hour"; "five_resets") as [$f, $fr] | pick("seven_day"; "seven_resets") as [$s, $sr]
+      | $n + {five_hour: $f, five_resets: $fr, seven_day: $s, seven_resets: $sr} end' 2>/dev/null) || new=$2
+  holt_live_write "$1" "${new:-$2}"
 }
 
 holt_list_accounts() { holt_records "$(holt_accounts_file)" | awk '{print $1}'; }

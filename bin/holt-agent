@@ -172,6 +172,7 @@ cmd__run() {
   jset "$job" finished "$(holt_now)"
 
   [ -n "$sid" ] || { sid=$(driver_session_id "$d/events.jsonl"); [ -n "$sid" ] && jset "$job" session_id "$sid"; }
+  record_rate_limits "$job" "$d" "$start_line"
   driver_self_commits "$vendor" || autocommit "$job" "$d" "$wt" "$start_line"
   if [ -s "$d/report.worker" ]; then
     text=$(cat "$d/report.worker"); rm -f "$d/report.worker"   # the worker ran `holt report`
@@ -189,15 +190,34 @@ cmd__run() {
   jset "$job" state "$state"
 }
 
-# A report's first status word decides the state. Rate limits get their own state.
+# Claude's stream reports the account's usage on every turn (rate_limit_event, utilization 0-1).
+# Keep the newest as this account's live usage, so limits work even when no status line runs.
+record_rate_limits() { # job job-dir start-line
+  local acct j
+  acct=$(jget "$1" account); [ -n "$acct" ] || return 0
+  j=$(tail -n +"$3" "$2/events.jsonl" | jq -Rc --argjson now "$(holt_epoch)" '
+      fromjson? | select(.type == "rate_limit_event") | .rate_limit_info // empty
+      | (.unifiedWindows // {(.rateLimitType // "five_hour"): {utilization, resetsAt}}) as $w
+      | def pct: if type == "number" then (. * 1000 | round / 10) else null end;
+        {five_hour:($w.five_hour.utilization | pct), seven_day:($w.seven_day.utilization | pct),
+         five_resets:($w.five_hour.resetsAt // null), seven_resets:($w.seven_day.resetsAt // null),
+         at:$now, source:"worker run"}
+      | select(.five_hour != null or .seven_day != null)' 2>/dev/null | tail -1)
+  [ -n "$j" ] && holt_live_merge "$acct" "$j"
+  return 0
+}
+
+# The state a turn ends in. The worker's own "REPORT tNN: WORD" line wins: a QUESTION that
+# merely mentions a rate limit is still a question. Without one, a limit message means `limited`;
+# then any status word; then the exit code.
 report_state() { # rc text stderr
   local rc=$1 all="$2
-$3"
-  if printf '%s' "$all" | grep -Eiq "(hit your|usage|rate|5-hour|weekly) limit|limit reached|rate_limit|quota (exceeded|exhausted)|resource_exhausted|429"; then
+$3" w
+  w=$(printf '%s\n' "$2" | grep -E '^[[:space:]`*#>]*REPORT[^:]*:' | grep -Eo 'DONE|BLOCKED|QUESTION|PARTIAL' | head -1)
+  if [ -z "$w" ] && printf '%s' "$all" | grep -Eiq "(hit your|usage|rate|5-hour|weekly) limit|limit reached|rate_limit|quota (exceeded|exhausted)|resource_exhausted|(^|[^0-9])429([^0-9]|$)"; then
     if ! printf '%s' "$2" | grep -Eq '(^|[^A-Z])DONE([^A-Z]|$)'; then echo limited; return; fi
   fi
-  local w
-  w=$(printf '%s\n' "$2" | grep -Eo '(^|[^A-Z])(DONE|BLOCKED|QUESTION|PARTIAL)([^A-Z]|$)' | head -1 | tr -cd 'A-Z')
+  [ -n "$w" ] || w=$(printf '%s\n' "$2" | grep -Eo '(^|[^A-Z])(DONE|BLOCKED|QUESTION|PARTIAL)([^A-Z]|$)' | head -1 | tr -cd 'A-Z')
   case $w in
     DONE) echo completed ;;
     BLOCKED | QUESTION | PARTIAL) echo input-required ;;
@@ -381,7 +401,7 @@ cmd_accounts() {
   if command -v claude >/dev/null; then
     for d in "$HOME/.claude" "$HOME"/.claude-*; do
       [ -d "$d" ] || continue
-      case $d in "$HOME/.claude") p=main; st=$(env -u CLAUDE_CONFIG_DIR claude auth status --json 2>/dev/null) ;;
+      case $d in "$HOME/.claude") p=main; st=$(holt_claude_main auth status --json 2>/dev/null) ;;
         *) p=${d##*/.claude-}; st=$(CLAUDE_CONFIG_DIR=$d claude auth status --json 2>/dev/null) ;; esac
       if [ "$p" = main ]; then f="$HOME/.claude.json"; else f="$d/.claude.json"; fi
       e=$(jq -r '.oauthAccount.emailAddress // empty' "$f" 2>/dev/null)
@@ -439,6 +459,13 @@ cmd_probe() {
     mem_total=$(awk '/MemTotal/ { print int($2 / 1024) }' /proc/meminfo)
     mem_free=$(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
     ncpu=$(nproc 2>/dev/null || echo 1); load=$(awk '{print $1}' /proc/loadavg)
+    # Laptops: "AC Power 80%" / "Battery Power 41%", like macOS's pmset.
+    local b
+    for b in /sys/class/power_supply/BAT*; do
+      [ -r "$b/capacity" ] || continue
+      case $(cat "$b/status" 2>/dev/null) in Discharging) power="Battery Power" ;; *) power="AC Power" ;; esac
+      power="$power $(cat "$b/capacity")%"; break
+    done
   fi
   for d in "$JOBS"/*/; do [ -d "$d" ] || continue; alive "$(basename "$d")" && running=$((running + 1)); done
   local disk_total disk_free

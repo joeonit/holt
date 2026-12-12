@@ -88,9 +88,11 @@ for planning and review. Mark the others **Worker**, or leave them as both.
 
 Each button runs the matching `holt` command. The only step that needs a terminal is signing an
 account in, because that's the vendor's own browser login. A few optional shortcuts (SSH, following
-a live log) also open one. macOS 13 or later. **A Linux tray app is
-coming soon**; until then, `holt dash` gives the same overview in any terminal. See
-[docs/menubar.md](docs/menubar.md).
+a live log) also open one. macOS 13 or later. See [docs/menubar.md](docs/menubar.md).
+
+**On Linux with Omarchy**, `holt install` puts a holt widget on the bar: running workers, tasks
+that need you, and every account's limits, in your theme's colours, with notifications. Elsewhere on
+Linux, `holt dash` gives the same overview in any terminal. See [docs/linux.md](docs/linux.md).
 
 ## Install (macOS or Linux)
 
@@ -155,6 +157,7 @@ the lead, give it the same request along with the skill file (see *Pick your orc
 | [docs/machines.md](docs/machines.md) | Adding the Air, a Linux box or a cloud server; what runs where |
 | [docs/limits-and-models.md](docs/limits-and-models.md) | Usage limits, the routing table, effort levels, config keys |
 | [docs/menubar.md](docs/menubar.md) | HoltBar: each tab, what you can do from it, settings |
+| [docs/linux.md](docs/linux.md) | Linux and Omarchy: the bar widget, account wrappers, usage, the tmux pill |
 | [docs/architecture.md](docs/architecture.md) | How it works: board, jobs, drivers, git as the result bus, files on disk |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | When something goes wrong |
 | [docs/cliproxyapi.md](docs/cliproxyapi.md) | API proxies such as CLIProxyAPI: why not (yet), and how one would plug in |

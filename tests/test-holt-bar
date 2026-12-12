@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Tests for the Omarchy bar widget (linux/omarchy/holt.bar), runnable anywhere:
+#   - manifest and strings are valid, every string the QML asks for exists;
+#   - safety: all text is plain text, no shell strings built from board data, only checked task ids
+#     and paths reach the terminal command (the helpers run under node when it is installed);
+#   - on an Omarchy desktop (not CI): `omarchy plugin validate` and a render with no QML errors.
+# Run:  tests/test-holt-bar
+set -u
+here=$(cd -P "$(dirname "$0")" && pwd)
+P="$here/../linux/omarchy/holt.bar"
+Q="$P/BarWidget.qml"
+pass=0 fail=0 skip=0
+ok() { pass=$((pass + 1)); printf '  ok   %s\n' "$*"; }
+no() { fail=$((fail + 1)); printf '  FAIL %s\n' "$*"; }
+sk() { skip=$((skip + 1)); printf '  skip %s\n' "$*"; }
+
+echo "== files"
+jq -e '.schemaVersion == 1 and .id == "holt.bar" and .entryPoints.barWidget == "BarWidget.qml"
+       and (.kinds | index("bar-widget")) and .barWidget.allowMultiple == false' "$P/manifest.json" >/dev/null &&
+  ok "manifest: id, entry point, bar-widget kind" || no "manifest.json"
+[ -f "$P/$(jq -r .entryPoints.barWidget "$P/manifest.json")" ] && ok "entry point exists" || no "entry point missing"
+jq -e '.barWidget.schema[] | select(.key == "refreshIntervalSec") | .min >= 15' "$P/manifest.json" >/dev/null &&
+  ok "refresh interval setting has a floor (no polling storm)" || no "refreshIntervalSec schema"
+jq -e 'type == "object" and ([.[] | strings] | length) == length' "$P/i18n/en.json" >/dev/null &&
+  ok "en.json: flat catalog of strings" || no "en.json"
+missing=$(grep -Eo 'strings\.t\("[^"]+"\)' "$Q" | sed 's/strings\.t("//; s/")//' | sort -u |
+  while read -r k; do jq -e --arg k "$k" 'has($k)' "$P/i18n/en.json" >/dev/null || echo "$k"; done)
+[ -z "$missing" ] && ok "every strings.t() key is in en.json" || no "keys missing from en.json: $missing"
+unused=$(jq -r 'keys[]' "$P/i18n/en.json" | while read -r k; do grep -qF "strings.t(\"$k\")" "$Q" || echo "$k"; done)
+[ -z "$unused" ] && ok "no unused strings in en.json" || no "unused strings: $unused"
+# One line per file, spaces squeezed, so an .arg() chain split over lines still counts.
+flat=$(tr '\n' ' ' <"$Q" | tr -s ' ')
+bad=""
+for k in $(jq -r 'to_entries[] | select(.value | test("%[0-9]")) | .key' "$P/i18n/en.json"); do
+  n=$(jq -r --arg k "$k" '.[$k] | [scan("%[0-9]")] | unique | length' "$P/i18n/en.json")
+  # Count the .arg(...) calls chained after strings.t("k"), balancing nested parentheses.
+  uses=$(printf '%s' "$flat" | awk -v key="strings.t(\"$k\")" '{
+    i = index($0, key); if (!i) { print 0; exit }
+    s = substr($0, i + length(key)); n = 0
+    while (1) {
+      sub(/^ */, "", s)
+      if (substr(s, 1, 5) != ".arg(") break
+      d = 0
+      for (j = 5; j <= length(s); j++) { c = substr(s, j, 1); if (c == "(") d++; else if (c == ")") { d--; if (d == 0) break } }
+      n++; s = substr(s, j + 1)
+    }
+    print n }')
+  [ "$uses" -ge "$n" ] || bad="$bad \"$k\" ($n placeholders, $uses .arg())"
+done
+[ -z "$bad" ] && ok "every placeholder gets an .arg()" || no "placeholders left empty:$bad"
+
+echo "== built like Omarchy's own panels (Wi-Fi, Bluetooth, audio)"
+grep -qx 'Panel {' "$Q" && ok "root is Omarchy's Panel (open/close/opened, hotkey summon, Tab between panels)" || no "root is not Panel"
+grep -q 'KeyboardPanel {' "$Q" && ok "the box is a KeyboardPanel" || no "no KeyboardPanel"
+grep -q 'PopupCard' "$Q" && no "still uses PopupCard" || ok "no PopupCard"
+grep -q 'BarIconButton {' "$Q" && ok "bar icon is a BarIconButton" || no "no BarIconButton"
+for part in PanelKeyCatcher PanelHero PanelSectionHeader PanelSeparator CursorSurface; do
+  grep -q "$part" "$Q" && ok "uses $part" || no "missing $part"
+done
+grep -q 'onTabRequested: function(direction) { root.switchPanel(direction) }' "$Q" &&
+  ok "Tab moves to the neighbouring panel" || no "Tab does not switch panels"
+grep -q 'onCloseRequested: root.close()' "$Q" && ok "Esc closes" || no "Esc does not close"
+grep -nE 'duration: [0-9]' "$Q" && no "a bare animation duration (use Style.duration)" || ok "every duration goes through Style.duration"
+
+echo "== safety"
+raw=$(grep -nE '(^|[^A-Za-z])Text \{' "$Q" | grep -v 'component Label: Text {')
+[ -z "$raw" ] && ok "no bare Text: every label goes through the PlainText Label" || no "bare Text elements: $raw"
+awk '/component Label: Text \{/,/^  \}/' "$Q" | grep -q 'textFormat: Text.PlainText' &&
+  ok "Label is Text.PlainText (board data never renders as markup)" || no "Label is not PlainText"
+grep -q 'bar\.run(' "$Q" && no "bar.run() builds a shell string" || ok "no bar.run(): commands are argument arrays"
+grep -E 'command *[:=]' "$Q" | grep -vE '\[|holtBin|args' >/dev/null && no "a command that is not an array" || ok "every Process command is an array"
+grep -q 'openTerminal(resultCommand(attention\[' "$Q" && grep -q 'function resultCommand' "$Q" &&
+  ! grep -nE 'openTerminal\([^)]*modelData' "$Q" >/dev/null &&
+  ok "task actions go through resultCommand (checked id and path)" || no "task actions bypass resultCommand"
+
+if command -v node >/dev/null; then
+  js=$(awk '/^  function (clean|safeId|safePath|resultCommand)\(/ { f = 1; d = 0 }
+            f { print; d += gsub(/\{/, "{"); d -= gsub(/\}/, "}"); if (d == 0) f = 0 }' "$Q")
+  out=$(node -e '
+    const root = { holtBin: "/home/u/.local/bin/holt" };
+    '"$js"'
+    const r = [];
+    const t = (name, cond) => r.push((cond ? "ok   " : "FAIL ") + name);
+    t("safeId accepts t07", safeId("t07"));
+    for (const bad of ["t01; rm -rf ~", "t1$(id)", "../t1", "", "T01", "t12345"]) t("safeId rejects " + JSON.stringify(bad), !safeId(bad));
+    t("safePath accepts a plain repo path", safePath("/home/u/code/shop-2.0"));
+    for (const bad of ["relative/path", "/home/u/x'"'"'; rm -rf ~", "/a/$(id)", "/a/`id`", "/a/../etc", "/a b", "/a\nb"]) t("safePath rejects " + JSON.stringify(bad), !safePath(bad));
+    t("resultCommand for a good task", resultCommand({ id: "t03", root: "/home/u/shop" }) === "cd '"'"'/home/u/shop'"'"' && /home/u/.local/bin/holt result t03 && echo && /home/u/.local/bin/holt task show t03");
+    t("resultCommand refuses a bad id", resultCommand({ id: "t03;id", root: "/home/u/shop" }) === "");
+    t("resultCommand refuses a bad path", resultCommand({ id: "t03", root: "/home/u/sh'"'"'op" }) === "");
+    t("clean strips markup and control characters", clean("<img src=x>&\u0007ok") === " img src=x   ok");
+    t("clean caps length at 200", clean("x".repeat(500)).length === 200);
+    t("clean turns null into an empty string", clean(null) === "");
+    console.log(r.join("\n"));' 2>&1)
+  while IFS= read -r l; do
+    case $l in "ok   "*) ok "${l#ok   }" ;; "FAIL "*) no "${l#FAIL }" ;; *) no "node: $l" ;; esac
+  done <<EOF
+$out
+EOF
+else
+  sk "node not installed: helper checks"
+fi
+
+echo "== Omarchy (only on an Omarchy desktop)"
+if [ -z "${CI:-}" ] && command -v omarchy >/dev/null && command -v omarchy-shell >/dev/null && [ -d "$HOME/.config/omarchy" ]; then
+  out=$(omarchy plugin validate "$P" 2>&1) && ok "omarchy plugin validate" || no "validate: $out"
+  out=$(omarchy agent look plugin "$P" --out "${TMPDIR:-/tmp}/holt-bar-look.png" 2>&1)
+  errs=$(printf '%s\n' "$out" | grep -vE '^(screenshot|widget):' | grep -v '^$')
+  [ -z "$errs" ] && has_shot=$(printf '%s' "$out" | grep -c '^screenshot:') && [ "$has_shot" = 1 ] &&
+    ok "renders on the bar with no QML errors" || no "look: $out"
+  out=$(omarchy agent look plugin "$P" --set missing=true --out "${TMPDIR:-/tmp}/holt-bar-missing.png" 2>&1)
+  printf '%s\n' "$out" | grep -vE '^(screenshot|widget):' | grep -q . && no "look (holt missing): $out" || ok "renders the 'holt not installed' state"
+  rm -f "${TMPDIR:-/tmp}"/holt-bar-look.png "${TMPDIR:-/tmp}"/holt-bar-missing.png
+else
+  sk "not an Omarchy desktop (or CI): validate and render"
+fi
+
+echo
+echo "$pass passed, $fail failed, $skip skipped"
+[ "$fail" = 0 ]

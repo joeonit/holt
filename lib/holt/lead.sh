@@ -152,20 +152,31 @@ usage_json() { # account [max-age-seconds] -> JSON line
 usage_json_raw() {
   local acct=$1 maxage=${2:-300} f m envs=() e
   f="$HOLT_STATE_DIR/usage/$(printf '%s' "$acct" | tr ':' '_').json"
-  if [ -r "$f" ] && [ $(($(holt_epoch) - $(holt_mtime "$f"))) -lt "$maxage" ]; then cat "$f"; return; fi
   m=$(holt_account_machine "$acct")
+  # The cache stands unless the account has live numbers on this machine (status line) written in
+  # the same second as the cache or later. Not `-nt`: bash 3.2 compares whole seconds there, so an
+  # update in the cache's own second would be missed.
+  local lf; lf=$(holt_live_file "$acct")
+  if [ -r "$f" ] && [ $(($(holt_epoch) - $(holt_mtime "$f"))) -lt "$maxage" ] &&
+    ! { holt_machine_is_local "$m" && [ -r "$lf" ] && [ "$(holt_mtime "$lf")" -ge "$(holt_mtime "$f")" ]; }; then cat "$f"; return; fi
   while IFS= read -r e; do [ -n "$e" ] && envs+=(--env "$e"); done < <(holt_account_env "$acct")
   mkdir -p "$HOLT_STATE_DIR/usage"
-  if agent_call "$m" usage "$acct" ${envs[@]+"${envs[@]}"} >"$f.tmp" 2>/dev/null && [ -s "$f.tmp" ]; then
-    mv "$f.tmp" "$f"; cat "$f"
+  # A temp file per process: several holt runs at once (the Omarchy bar starts one per monitor)
+  # shared one, and one run's mv took it from under the others, which then said "unreachable".
+  local tmp="$f.tmp.$$"
+  if agent_call "$m" usage "$acct" ${envs[@]+"${envs[@]}"} >"$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+    mv "$tmp" "$f"; cat "$f"
   else
-    rm -f "$f.tmp"; jq -cn --arg a "$acct" --arg m "$m" '{account:$a, five_hour:null, seven_day:null, source:("unreachable: " + $m)}'
+    rm -f "$tmp"
+    # Better the last reading than none.
+    if [ -s "$f" ]; then cat "$f"; return; fi
+    jq -cn --arg a "$acct" --arg m "$m" '{account:$a, five_hour:null, seven_day:null, source:("unreachable: " + $m)}'
   fi
 }
 
 pct_color() { # number -> coloured "NN%"
   local v=$1
-  case $v in "" | null) printf '%s' "${C_DIM}  ?${C_0}"; return ;; esac
+  case $v in "" | null) printf '%s' "${C_DIM}   ?${C_0}"; return ;; esac   # as wide as "%3d%%"
   v=${v%.*}
   if [ "$v" -ge "$(holt_cfg warn_red 80)" ]; then printf '%s%3d%%%s' "$C_RED" "$v" "$C_0"
   elif [ "$v" -ge "$(holt_cfg warn_amber 50)" ]; then printf '%s%3d%%%s' "$C_YLW" "$v" "$C_0"
@@ -195,10 +206,14 @@ route_line() { # kind -> "vendor model effort"
 # ---------- notifications ----------
 holt_notify() {
   local msg=$1
-  if [ "$(uname -s)" = Darwin ] && command -v osascript >/dev/null; then
+  if command -v omarchy-notification-send >/dev/null; then
+    # Omarchy: its own notifier (theme, glyph), and the bar widget refreshes now, not at its next poll.
+    omarchy-notification-send --app-name holt -g $'\xf3\xb0\x9b\xa1' holt "$msg" >/dev/null 2>&1
+    omarchy-shell holt.bar refresh >/dev/null 2>&1 &
+  elif [ "$(uname -s)" = Darwin ] && command -v osascript >/dev/null; then
     osascript -e "display notification \"$(printf '%s' "$msg" | tr '"' "'")\" with title \"holt\"" >/dev/null 2>&1
   elif command -v notify-send >/dev/null; then
-    notify-send holt "$msg" >/dev/null 2>&1
+    notify-send -a holt holt "$msg" >/dev/null 2>&1
   fi
   [ -n "$(holt_cfg notify_cmd)" ] && HOLT_MESSAGE=$msg sh -c "$(holt_cfg notify_cmd)" >/dev/null 2>&1
   return 0

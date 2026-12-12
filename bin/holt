@@ -19,8 +19,9 @@
 #   Machines    holt machines       holt machine add NAME SSH_HOST [--slots N] [--roles R] [--tmux S]
 #               holt machine install NAME         holt machine set NAME slots|roles|tmux|host VALUE
 #   Overview    holt dash [--json]     (everything at a glance; the menu-bar app reads --json)
-#   Setup       holt init     holt install [--no-plugin]     holt doctor     holt route [KIND]
+#   Setup       holt init     holt install [--no-plugin] [--statusline]   holt doctor     holt route [KIND]
 #               holt config [--json] | get KEY | set KEY VALUE | unset KEY
+#   Status line holt statusline   (Claude Code's status line: account + usage; holt install --statusline)
 #   In workers  holt report done|blocked|question "text"
 #
 # Accounts are vendor:name (claude:main, claude:b, codex:main, agy:main); "b" means claude:b.
@@ -36,8 +37,9 @@ HOLT_HOME=$(
 . "$HOLT_HOME/lib/holt/cmd_tasks.sh"
 . "$HOLT_HOME/lib/holt/cmd_admin.sh"
 . "$HOLT_HOME/lib/holt/cmd_dash.sh"
+. "$HOLT_HOME/lib/holt/statusline.sh"
 
-command -v jq >/dev/null || holt_die "holt needs jq (brew install jq)"
+command -v jq >/dev/null || holt_die "holt needs jq ($(holt_pkg_hint jq))"
 
 cmd=${1:-help}; [ $# -gt 0 ] && shift
 case $cmd in
@@ -63,6 +65,7 @@ case $cmd in
   route) cmd_route "$@" ;;
   config) cmd_config "$@" ;;
   dash | dashboard) cmd_dash "$@" ;;
+  statusline) cmd_statusline "$@" ;;
   init) cmd_init "$@" ;;
   install) cmd_install "$@" ;;
   doctor) cmd_doctor "$@" ;;

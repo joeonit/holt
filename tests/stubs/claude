@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Stub `claude` for holt's tests: no network, no quota. Behaviour comes from markers in the
-# prompt: STUB:done (default), STUB:blocked, STUB:fail, STUB:slow, STUB:nocommit.
+# prompt: STUB:done (default), STUB:blocked, STUB:fail, STUB:slow, STUB:nocommit,
+# STUB:limited (the account hit its limit), STUB:rlq (a QUESTION that mentions rate limits).
+# STUB:rl adds a rate_limit_event (5h 42 %, 7d 7 %).
+# STUB_ENV_LOG: append the account environment each run sees.
 [ -n "${STUB_LOG:-}" ] && printf 'claude %s\n' "$*" >>"$STUB_LOG"
+[ -n "${STUB_ENV_LOG:-}" ] && printf '%s pin=%s cfg=%s\n' "${HOLT_ACCOUNT:-?}" "${OMARCHY_AGENT_CLAUDE_HOME-unset}" "${CLAUDE_CONFIG_DIR-unset}" >>"$STUB_ENV_LOG"
 case "$1" in
   --version) echo "9.9.9 (Claude Code)"; exit 0 ;;
   auth) # a file named stub-signed-out in the profile makes it signed out
@@ -26,8 +30,20 @@ mode=done
 case $prompt in *STUB:blocked*) [ -z "$resume" ] && mode=blocked ;; esac
 case $prompt in *STUB:fail*) mode=fail ;; esac
 case $prompt in *STUB:nocommit*) mode=nocommit ;; esac
+case $prompt in *STUB:limited*) mode=limited ;; esac
+case $prompt in *STUB:rlq*) mode=rlq ;; esac
 [ -n "${HOLT_TASK:-}" ] && task=$HOLT_TASK
+case $prompt in *STUB:rl[!q]* | *STUB:rl) now=$(date +%s)
+  jq -cn --argjson r5 $((now + 3600)) --argjson r7 $((now + 86400)) '{type:"rate_limit_event",rate_limit_info:{status:"allowed",
+    unifiedWindows:{five_hour:{utilization:0.42,resetsAt:$r5,status:"allowed"},seven_day:{utilization:0.07,resetsAt:$r7,status:"allowed"}}}}' ;;
+esac
 case $mode in
+  limited)
+    jq -cn --arg s "$sid" '{type:"result",subtype:"success",is_error:true,session_id:$s,result:"You'"'"'ve hit your limit · resets 5pm"}'
+    exit 1 ;;
+  rlq)
+    jq -cn --arg s "$sid" --arg t "$task" '{type:"result",subtype:"success",is_error:false,session_id:$s,
+      result:("REPORT " + $t + ": QUESTION\nQuestion for the lead: the API returns 429 when we hit the rate limit. Retry, or fail? Proposed: retry")}' ;;
   done)
     echo "made by ${HOLT_ACCOUNT:-?} turn ${resume:+2}" >"stub-$task.txt"
     git add "stub-$task.txt" && git commit -q -m "stub: $task" 

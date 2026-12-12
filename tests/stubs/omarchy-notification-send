@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Stub notifier for holt's tests: logs instead of showing a notification on your desktop.
+[ -n "${STUB_LOG:-}" ] && printf 'omarchy-notification-send %s\n' "$*" >>"$STUB_LOG"
+exit 0

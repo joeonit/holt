@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Stub `omarchy` for holt's tests: logs the call, never touches the real bar.
+[ -n "${STUB_LOG:-}" ] && printf 'omarchy %s\n' "$*" >>"$STUB_LOG"
+case "$1 ${2:-}" in
+  "bar put") echo "$3 is on the bar" ;;
+esac
+exit 0

@@ -4,7 +4,8 @@ A small native macOS app (SwiftUI and Swift Charts, no dependencies, macOS 13 or
 what holt is doing, and you can run holt from it: add accounts and machines, give accounts roles
 and limits, answer workers, merge, and see stats.
 
-**Linux:** a tray app is coming soon. Until then, `holt dash` shows the same overview in a terminal.
+**Linux:** on Omarchy, the holt bar widget shows the same overview (see [linux.md](linux.md));
+elsewhere, `holt dash` shows it in a terminal.
 
 ![HoltBar panel](images/holtbar.png)
 
